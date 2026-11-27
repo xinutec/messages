@@ -1,6 +1,6 @@
 //! MariaDB pool. This app reads the shared `signal` database, whose tables the
 //! archiver's migrations and import_gchat.py own. It creates only its own
-//! `sessions`, `link_images` and `transcripts`, here on boot.
+//! `sessions`, `link_images`, `transcripts` and `notify_rules`, here on boot.
 
 use anyhow::{Context, Result};
 use sqlx::MySqlPool;
@@ -98,6 +98,19 @@ pub async fn ensure_schema(pool: &MySqlPool) -> Result<()> {
     .execute(pool)
     .await
     .context("bringing link_images.state up to date")?;
+
+    // The switches on the settings page that differ from their default.
+    sqlx::query(
+        r"CREATE TABLE IF NOT EXISTS notify_rules (
+            origin  VARCHAR(16) NOT NULL,
+            kind    VARCHAR(16) NOT NULL,
+            enabled TINYINT(1)  NOT NULL,
+            PRIMARY KEY (origin, kind)
+        ) DEFAULT CHARSET=utf8mb4",
+    )
+    .execute(pool)
+    .await
+    .context("creating notify_rules table")?;
 
     Ok(())
 }

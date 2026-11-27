@@ -1,7 +1,7 @@
 import { HttpClient } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import { Observable } from 'rxjs';
-import { Conversation, LinkImageState, Me, MessagesPage, Origin, SearchHit, SendRequest, SendResult, MediaState } from './models';
+import { Conversation, LinkImageState, Me, MessagesPage, NotifyRule, Origin, SearchHit, SendRequest, SendResult, MediaState } from './models';
 
 /** Client for the messages backend: same-origin in prod, via proxy.conf.json in
  *  `ng serve`. */
@@ -96,6 +96,16 @@ export class MessagesApi {
       params['id'] = scope.id;
     }
     return this.http.get<SearchHit[]>('/api/search', { params });
+  }
+
+  /** Every notification switch, as set or by default. */
+  notifyRules(): Observable<NotifyRule[]> {
+    return this.http.get<NotifyRule[]>('/api/notifications/rules');
+  }
+
+  /** Set the switches given; answers with all of them. */
+  setNotifyRules(rules: NotifyRule[]): Observable<NotifyRule[]> {
+    return this.http.put<NotifyRule[]>('/api/notifications/rules', rules);
   }
 }
 

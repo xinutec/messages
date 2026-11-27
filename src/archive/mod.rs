@@ -23,7 +23,7 @@ pub mod telegram;
 
 /// Which archive a conversation came from: the URL segment, the `origin` field
 /// and every per-origin match.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export))]
@@ -43,6 +43,16 @@ impl Origin {
             "irc" => Some(Origin::Irc),
             "telegram" => Some(Origin::Telegram),
             _ => None,
+        }
+    }
+
+    /// The URL segment [`Origin::parse`] reads.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Origin::Signal => "signal",
+            Origin::Gchat => "gchat",
+            Origin::Irc => "irc",
+            Origin::Telegram => "telegram",
         }
     }
 }

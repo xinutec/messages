@@ -7,6 +7,10 @@
   <mat-menu #account="matMenu">
     <!-- Who is signed in, as the menu's heading rather than a control. -->
     <div mat-menu-item disabled>{{ user.display_name }}</div>
+    <a mat-menu-item routerLink="/settings">
+      <mat-icon>notifications</mat-icon>
+      <span>Notifications</span>
+    </a>
     <button mat-menu-item (click)="signOut()">
       <mat-icon>logout</mat-icon>
       <span>Sign out</span>
@@ -18,7 +22,7 @@
   @if (stale()) {
     <p class="offline-note"><mat-icon>cloud_off</mat-icon> Offline, showing what was last seen.</p>
   }
-  <div class="shell" [class.has-selection]="active()">
+  <div class="shell" [class.has-selection]="paneOpen()">
     <aside class="list">
       <form class="search search-pill" role="search" (ngSubmit)="runSearch()">
         <mat-icon aria-hidden="true">search</mat-icon>

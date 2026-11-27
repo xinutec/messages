@@ -11,7 +11,7 @@ import {
 } from "@xinutec/ui-harness";
 import { routesFrom, screens } from "@xinutec/ui-harness/routes";
 
-import type { Conversation, LinkImageState, Me, MessagesPage, SearchHit, SendResult } from "../src/app/models";
+import type { Conversation, LinkImageState, Me, MessagesPage, NotifyRule, SearchHit, SendResult } from "../src/app/models";
 import { testMessage } from "../src/app/test-message";
 
 /**
@@ -160,6 +160,18 @@ async function mockApi(page: Page): Promise<void> {
   await page.route("**/api/**", (r) => r.fulfill({ status: 204, body: "" }));
   await page.route("**/api/me", (r) => r.fulfill({ json: ME }));
   await page.route("**/api/conversations", (r) => r.fulfill({ json: CONVERSATIONS }));
+  await page.route("**/api/notifications/rules", (r) =>
+    r.fulfill({
+      json: [
+        { origin: "irc", kind: "direct", enabled: true },
+        { origin: "irc", kind: "mention", enabled: true },
+        { origin: "signal", kind: "direct", enabled: false },
+        { origin: "signal", kind: "mention", enabled: false },
+        { origin: "telegram", kind: "direct", enabled: false },
+        { origin: "gchat", kind: "direct", enabled: false },
+      ] satisfies NotifyRule[],
+    }),
+  );
   await page.route("**/api/conversations/**/messages**", (r) => r.fulfill({ json: THREAD }));
   // See PIXELS.
   await page.route(/\/api\/(attachments|link-previews)\//, (r) =>

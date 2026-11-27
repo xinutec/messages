@@ -1,6 +1,7 @@
 {
   "routes": [
     "/conversation/:origin/:id",
+    "/settings",
     "/"
   ]
 }

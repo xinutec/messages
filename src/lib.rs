@@ -13,6 +13,7 @@ pub mod irc_send;
 pub mod link_fetch;
 pub mod link_image;
 pub mod nextcloud;
+pub mod notify;
 pub mod outbox;
 pub mod pending_login;
 pub mod routes;

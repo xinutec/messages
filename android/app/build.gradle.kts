@@ -52,4 +52,12 @@ dependencies {
     implementation("org.xinutec:shell")
     // core-ktx for the prefs and insets KTX.
     implementation(libs.androidx.core.ktx)
+    // WorkManager: the hourly check for new messages (NewMessagesWorker). HTTP and
+    // JSON come from the framework.
+    implementation(libs.androidx.work)
+
+    testImplementation(libs.junit)
+    // Android's org.json on the unit-test classpath is a stub that throws; the
+    // real one, so the parser is exercised.
+    testImplementation(libs.json)
 }

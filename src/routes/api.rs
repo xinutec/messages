@@ -15,6 +15,7 @@ use crate::archive;
 use crate::avatars;
 use crate::error::AppError;
 use crate::link_fetch;
+use crate::notify;
 use crate::outbox::{Outbox, Outcome};
 use crate::session::AuthUser;
 use crate::state::AppState;
@@ -544,4 +545,48 @@ async fn send_irc(
             Ok(Json(SendResult::sent(archived, None)))
         }
     }
+}
+
+#[derive(Deserialize)]
+pub struct NotificationsQuery {
+    since: Option<String>,
+}
+
+/// GET /api/notifications?since=<cursor> → what arrived since that a switch
+/// asks for, and the cursor to ask with next. Without `since`, only a cursor.
+pub async fn notifications(
+    State(app): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Query(q): Query<NotificationsQuery>,
+) -> Result<Json<notify::Notifications>, AppError> {
+    let cursor = match q.since.as_deref() {
+        None => None,
+        Some(s) => Some(
+            notify::Cursor::parse(s)
+                .ok_or_else(|| AppError::BadRequest("not a cursor this server gave".into()))?,
+        ),
+    };
+    Ok(Json(notify::since(&app.pool, cursor).await?))
+}
+
+/// GET /api/notifications/rules → every switch, as set or by default.
+pub async fn notify_rules(
+    State(app): State<AppState>,
+    AuthUser(_user): AuthUser,
+) -> Result<Json<Vec<notify::NotifyRule>>, AppError> {
+    Ok(Json(notify::rules(&app.pool).await?))
+}
+
+/// PUT /api/notifications/rules → set the switches given; answers with all of
+/// them.
+pub async fn set_notify_rules(
+    State(app): State<AppState>,
+    AuthUser(_user): AuthUser,
+    Json(changed): Json<Vec<notify::NotifyRule>>,
+) -> Result<Json<Vec<notify::NotifyRule>>, AppError> {
+    if let Some(why) = notify::unknown(&changed) {
+        return Err(AppError::BadRequest(why));
+    }
+    notify::set_rules(&app.pool, &changed).await?;
+    Ok(Json(notify::rules(&app.pool).await?))
 }

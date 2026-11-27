@@ -9,7 +9,7 @@ import { of } from 'rxjs';
 import { type Mock, vi } from 'vitest';
 
 import { MessagesApi } from './messages-api';
-import { Conversation, Me, MessagesPage, SearchHit } from './models';
+import { Conversation, Me, MessagesPage, NotifyRule, SearchHit } from './models';
 import { testMessage } from './test-message';
 
 export type FakeApi = { [K in keyof MessagesApi]: Mock<MessagesApi[K]> };
@@ -38,6 +38,8 @@ export function fakeApi(over: Partial<FakeApi> = {}): FakeApi {
     messages: vi.fn<MessagesApi['messages']>(() => of(page)),
     send: vi.fn<MessagesApi['send']>(() => of({ sent: true, error: null, archived: true, note: null })),
     search: vi.fn<MessagesApi['search']>(() => of([] as SearchHit[])),
+    notifyRules: vi.fn<MessagesApi['notifyRules']>(() => of([] as NotifyRule[])),
+    setNotifyRules: vi.fn<MessagesApi['setNotifyRules']>(),
   } satisfies { [K in keyof MessagesApi]: unknown };
   return { ...defaults, ...over };
 }

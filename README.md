@@ -2,8 +2,10 @@
 
 [`archiver/`](archiver/README.md) writes all four origins into the **`signal`
 MariaDB** on the isis k3s cluster. The viewer (this crate and `frontend/`) reads
-them, and can reply on IRC, through the irssi that holds the connections, and on
-Telegram, through the feed that holds the session.
+them, and can reply on IRC, through the irssi that holds the connections, on
+Telegram, through the feed that holds the session, and on Signal, through the
+ingester. The Android app is told hourly about the new messages its Notifications
+page asks for (`src/notify.rs`).
 
 ```
  Browser ──VPN/login──▶ messages.xinutec.org (isis, ns: signal)

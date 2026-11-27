@@ -1,7 +1,7 @@
 import { Component, computed, inject, signal } from '@angular/core';
 import { DatePipe } from '@angular/common';
 import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
-import { ActivatedRoute, NavigationEnd, Router, RouterOutlet } from '@angular/router';
+import { ActivatedRoute, NavigationEnd, Router, RouterLink, RouterOutlet } from '@angular/router';
 import { FormsModule } from '@angular/forms';
 import { MatButtonModule } from '@angular/material/button';
 import { MatIconModule } from '@angular/material/icon';
@@ -22,11 +22,16 @@ import { AppSwUpdates } from './sw-updates';
 import { Telemetry } from './telemetry';
 import { Conversation, Origin, SearchHit } from './models';
 
+/** Routes that are pages rather than conversations, and still take the pane:
+ *  on a phone, the list's place. */
+const PANE_PAGES: readonly string[] = ['settings'];
+
 @Component({
   selector: 'app-root',
   templateUrl: './app.html',
   styleUrl: './app.scss',
   imports: [
+    RouterLink,
     RouterOutlet,
     DatePipe,
     FormsModule,
@@ -80,6 +85,14 @@ export class App {
     const origin = pm.get('origin');
     const id = pm.get('id');
     return isOrigin(origin) && id != null ? { origin, id } : null;
+  });
+
+  /** Whether the right-hand pane holds something: a conversation, or a page
+   *  such as the settings, which on a phone takes the list's place. */
+  readonly paneOpen = computed<boolean>(() => {
+    this.navEnd();
+    const path = this.leaf().routeConfig?.path;
+    return this.active() != null || (path != null && PANE_PAGES.includes(path));
   });
 
   // Search overlays the list and is not URL state. `switchMap` cancels a stale

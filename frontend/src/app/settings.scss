@@ -1,0 +1,31 @@
+// The settings page fills the right-hand pane, as a thread does.
+:host {
+  display: block;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.settings {
+  max-width: 40rem;
+  padding: 1rem 1.5rem 2rem;
+}
+
+h3 {
+  font: var(--mat-sys-title-small);
+  color: var(--mat-sys-on-surface-variant);
+  margin: 1.5rem 0 0.25rem;
+}
+
+.note {
+  font: var(--mat-sys-body-medium);
+  color: var(--mat-sys-on-surface-variant);
+}
+
+.error {
+  color: var(--mat-sys-error);
+}
+
+mat-slide-toggle {
+  display: block;
+  padding: 0.5rem 0;
+}

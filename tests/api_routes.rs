@@ -99,6 +99,9 @@ async fn every_api_route_refuses_a_request_with_no_cookie() {
         ("GET", "/api/attachments/1"),
         ("GET", "/api/link-previews/1/image"),
         ("POST", "/api/conversations/irc/7/send"),
+        ("GET", "/api/notifications"),
+        ("GET", "/api/notifications/rules"),
+        ("PUT", "/api/notifications/rules"),
     ] {
         assert_eq!(
             go(&pool, method, uri, None).await,
@@ -127,6 +130,45 @@ async fn a_real_session_gets_in() {
         go(&pool, "GET", "/api/me", Some(&cookie)).await,
         StatusCode::OK
     );
+}
+
+/// A cursor this server did not give, and a switch that does not exist, are
+/// refused rather than read as something else.
+#[tokio::test]
+async fn notifications_refuse_what_they_cannot_read() {
+    let Some(pool) = pool().await else { return };
+    let cookie = signed_in(&pool).await;
+    assert_eq!(
+        go(
+            &pool,
+            "GET",
+            "/api/notifications?since=garbage",
+            Some(&cookie)
+        )
+        .await,
+        StatusCode::BAD_REQUEST
+    );
+    let put = |body: &'static str| {
+        Request::builder()
+            .method("PUT")
+            .uri("/api/notifications/rules")
+            .header("cookie", format!("{}={cookie}", session::COOKIE_NAME))
+            .header("content-type", "application/json")
+            .body(Body::from(body))
+            .unwrap()
+    };
+    let refused = app(pool.clone())
+        .oneshot(put(
+            r#"[{"origin":"telegram","kind":"mention","enabled":true}]"#,
+        ))
+        .await
+        .unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    let taken = app(pool.clone())
+        .oneshot(put(r#"[{"origin":"irc","kind":"mention","enabled":true}]"#))
+        .await
+        .unwrap();
+    assert_eq!(taken.status(), StatusCode::OK);
 }
 
 /// An unknown origin is a 404. Signed in, so it cannot pass as a 401. The name

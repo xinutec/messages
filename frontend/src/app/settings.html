@@ -1,0 +1,31 @@
+<section class="settings">
+  <p class="note">
+    Your phone checks once an hour and tells you what arrived since. The other apps on your phone
+    notify already, so only IRC is on unless you turn more on.
+  </p>
+
+  @let state = list().state;
+  @switch (state) {
+    @case ('loading') {
+      <p class="note">Loading…</p>
+    }
+    @case ('failed') {
+      <p class="note">Couldn't load the notification settings.</p>
+    }
+    @case ('loaded') {
+      @for (g of groups(); track g.origin) {
+        <h3>{{ g.label }}</h3>
+        @for (r of g.rules; track r.kind) {
+          <mat-slide-toggle [checked]="r.enabled" (change)="toggle(r, $event.checked)">
+            {{ kindLabels[r.kind] }}
+          </mat-slide-toggle>
+        }
+      }
+    }
+    @default never;
+  }
+
+  @if (error(); as e) {
+    <p class="note error" role="alert">{{ e }}</p>
+  }
+</section>

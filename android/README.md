@@ -6,8 +6,8 @@ avoids browser chrome while showing the UI exactly as designed (the system WebVi
 is Chromium, so it renders like Chrome).
 
 The site is private (VPN only) and behind a login. The WebView keeps the session
-cookie, so sign-in is once; the app needs
-only `INTERNET` (the VPN is set up at the OS/network level, not by this app).
+cookie, so sign-in is once. The app needs `INTERNET` (the VPN is set up at the
+OS/network level, not by this app) and `POST_NOTIFICATIONS`.
 
 ## What it does
 
@@ -20,6 +20,10 @@ out beside this repo. `MainActivity` adds what is this app's own:
   Nextcloud host the login passes through; other links open in the browser;
 - a way up out of a conversation reached by a cold launch, which has no in-app
   history for Back to walk.
+- new-message notifications: `NewMessagesWorker` asks `/api/notifications` hourly,
+  with the WebView's session cookie, and shows one notification per conversation;
+  tapping one opens it. Which messages count is the web app's Notifications page.
+  A lapsed session is said once, as a notification, rather than going quiet.
 
 Runs on any Android 8+ (minSdk 26) device. Must be on the VPN to reach the host.
 

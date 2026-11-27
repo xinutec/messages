@@ -99,6 +99,11 @@ pub fn router(state: AppState) -> Router {
         .route("/link-images/{id}", get(api::link_image))
         .route("/link-images/{id}/request", post(api::request_link_image))
         .route("/search", get(api::search))
+        .route("/notifications", get(api::notifications))
+        .route(
+            "/notifications/rules",
+            get(api::notify_rules).put(api::set_notify_rules),
+        )
         .route("/telemetry", post(telemetry::record));
 
     let app = Router::new()
