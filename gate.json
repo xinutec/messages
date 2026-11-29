@@ -254,6 +254,22 @@
     {
       "argv": [
         "nix",
+        "develop",
+        "git+file:../../recall?ref=HEAD#android",
+        "--command",
+        "./gradlew",
+        "--console=plain",
+        ":app:testDebugUnitTest"
+      ],
+      "artifacts": [],
+      "cwd": "android",
+      "env": {},
+      "name": "android :app unit tests",
+      "timeout_s": 1800
+    },
+    {
+      "argv": [
+        "nix",
         "run",
         "git+file:../dev-lint?ref=HEAD#gate",
         "--",

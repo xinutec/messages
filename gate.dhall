@@ -148,6 +148,20 @@ in  { name = "messages"
         , env = G.nonInteractive
         , timeout_s = 1800
         }
+      , G.Check::{
+        , name = "android :app unit tests"
+        , cwd = "android"
+        , argv =
+            [ "nix"
+            , "develop"
+            , "git+file:../../recall?ref=HEAD#android"
+            , "--command"
+            , "./gradlew"
+            , "--console=plain"
+            , ":app:testDebugUnitTest"
+            ]
+        , timeout_s = 1800
+        }
       , G.checkTable "../dev-lint"
       , G.devLint "../"
       ]
