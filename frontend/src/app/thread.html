@@ -339,14 +339,13 @@
     </div>
   }
   <form class="composer" (submit)="$event.preventDefault(); composer.send()">
-    <!-- Grows with the draft, to six lines. Never disabled: a disabled box loses
-         focus, and with it the phone's keyboard, on every send. -->
+    <!-- Grows with the draft, to six lines (`field-sizing`, in thread.scss). Never
+         disabled: a disabled box loses focus, and with it the phone's keyboard, on
+         every send. -->
     <textarea
       #draft
       name="draft"
       rows="1"
-      cdkTextareaAutosize
-      cdkAutosizeMaxRows="6"
       [value]="composer.draft()"
       (input)="composer.draft.set(draft.value)"
       (keydown)="composer.onKey($event)"

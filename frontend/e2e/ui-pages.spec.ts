@@ -778,9 +778,8 @@ test("open an IRC thread — the composer: lays out cleanly @ phone width", asyn
 });
 
 /** The box grows as the draft wraps, at every keystroke: a line the box is too
- *  short for is the line being typed. CDK's autosize measures with its own
- *  padding, so padding of ours at the sides would let a line fit in the measure
- *  that wraps in the box. Under the six-line cap, nothing may scroll. */
+ *  short for is the line being typed. CDK's autosize did that, measuring
+ *  without the box's side padding. Under the six-line cap, nothing may scroll. */
 test("the composer grows with every line the draft wraps to @ phone width", async ({ page }) => {
   await mockApi(page);
   await page.goto("/conversation/irc/7");
@@ -794,6 +793,15 @@ test("the composer grows with every line the draft wraps to @ phone width", asyn
     await expect.poll(hidden, { timeout: 2000, message: `hidden after typing up to ${JSON.stringify(ch)}` }).toBeLessThanOrEqual(1);
   }
   await expect(input).toHaveValue(draft);
+
+  // Six 24px lines and the pill's 8px above and below, then it scrolls; empty,
+  // one line again.
+  const height = (): Promise<number> => input.evaluate((t) => t.clientHeight);
+  await input.fill(draft.repeat(4));
+  await expect.poll(height).toBe(6 * 24 + 16);
+  expect(await hidden()).toBeGreaterThan(0);
+  await input.fill("");
+  await expect.poll(height).toBe(24 + 16);
 });
 
 /** The Android keyboard. `interactive-widget=resizes-content` makes it shrink

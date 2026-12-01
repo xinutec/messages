@@ -265,26 +265,23 @@
     // button off.
     min-width: 0;
     // The search boxes' pill (styles.scss): the same surface, shape and focus
-    // ring, one line tall until the draft needs more (`cdkTextareaAutosize`).
-    // Content-box: the autosize sets the height of the lines alone, so padding
-    // counted inside it would hide the first line. One 24px line plus 8px
-    // above and below is the pill's 40px.
+    // ring, one line tall until the draft needs more. The browser sizes it to
+    // the draft, to six lines, then it scrolls. Content-box, so the heights
+    // count lines alone: one 24px line plus 8px above and below is the pill's
+    // 40px.
+    field-sizing: content;
     box-sizing: content-box;
     min-height: 24px;
+    max-height: calc(6 * 24px);
     resize: none;
     font: var(--mat-sys-body-large);
     // After the shorthand, which would reset it: a 24px line in a 40px box.
     line-height: 24px;
     color: var(--mat-sys-on-surface);
     background: var(--mat-sys-surface-container-high);
+    border: none;
     border-radius: 20px;
-    padding: 8px 0;
-    // The space at the sides is a border the background shows through, not
-    // padding: the autosize measures with `padding: 2px 0`, and side padding
-    // gone while it measures lets a line fit that wraps in the box, which then
-    // comes out a line short.
-    border: 0 solid transparent;
-    border-inline-width: 0.9rem;
+    padding: 8px 0.9rem;
     &:focus {
       outline: 2px solid var(--mat-sys-primary);
     }
