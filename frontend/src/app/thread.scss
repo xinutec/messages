@@ -277,9 +277,14 @@
     line-height: 24px;
     color: var(--mat-sys-on-surface);
     background: var(--mat-sys-surface-container-high);
-    border: none;
     border-radius: 20px;
-    padding: 8px 0.9rem;
+    padding: 8px 0;
+    // The space at the sides is a border the background shows through, not
+    // padding: the autosize measures with `padding: 2px 0`, and side padding
+    // gone while it measures lets a line fit that wraps in the box, which then
+    // comes out a line short.
+    border: 0 solid transparent;
+    border-inline-width: 0.9rem;
     &:focus {
       outline: 2px solid var(--mat-sys-primary);
     }

@@ -777,6 +777,25 @@ test("open an IRC thread — the composer: lays out cleanly @ phone width", asyn
   await expectCleanLayout(page, testInfo);
 });
 
+/** The box grows as the draft wraps, at every keystroke: a line the box is too
+ *  short for is the line being typed. CDK's autosize measures with its own
+ *  padding, so padding of ours at the sides would let a line fit in the measure
+ *  that wraps in the box. Under the six-line cap, nothing may scroll. */
+test("the composer grows with every line the draft wraps to @ phone width", async ({ page }) => {
+  await mockApi(page);
+  await page.goto("/conversation/irc/7");
+  const input = page.getByLabel("Message", { exact: true });
+  await input.waitFor();
+  const hidden = (): Promise<number> => input.evaluate((t) => t.scrollHeight - t.clientHeight);
+  const draft =
+    "a reply typed on the phone, word by word, long enough to wrap onto a second line and then a third and a fourth";
+  for (const ch of draft) {
+    await input.press(ch === " " ? "Space" : ch);
+    await expect.poll(hidden, { timeout: 2000, message: `hidden after typing up to ${JSON.stringify(ch)}` }).toBeLessThanOrEqual(1);
+  }
+  await expect(input).toHaveValue(draft);
+});
+
 /** The Android keyboard. `interactive-widget=resizes-content` makes it shrink
  *  the layout viewport, which is what `setViewportSize` does, so this is the real
  *  geometry. It cannot see the meta token itself; the served-page test does. */
