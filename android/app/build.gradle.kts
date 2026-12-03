@@ -10,6 +10,9 @@ android {
     buildToolsVersion = "36.0.0"
 
     defaultConfig {
+        // The app's own origin: its links open in the app (the manifest's VIEW
+        // filter, required of every WebView app; the shell's ownLink checks it).
+        manifestPlaceholders += mapOf("appScheme" to "https", "appHost" to "messages.xinutec.org")
         applicationId = "org.xinutec.messages"
         // minSdk 26: the system WebView is Chromium.
         minSdk = 26
