@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 // The fleet-shared harness, @xinutec/ui-harness (~/Code/ui-harness).
 import {
+  expectBackGoesUp,
   expectCleanLayout,
   expectNoHorizontalOverflow,
   expectViewportIsPhone,
@@ -197,6 +198,10 @@ for (const { route, url } of screens(
   routesFrom("e2e/routes.json"),
   { origin: "signal", id: "dm:a" },
 )) {
+  test(`back from ${route} as the first screen goes up`, async ({ page }) => {
+    await mockApi(page);
+    await expectBackGoesUp(page, url);
+  });
   test(`${route} lays out cleanly @ phone width`, async ({ page }, testInfo) => {
     await mockApi(page);
     await page.goto(url);
