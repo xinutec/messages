@@ -15,7 +15,7 @@
     {
       "name": "api",
       "urls": ["/api/me", "/api/conversations", "/api/conversations/*/*/messages**"],
-      "cacheConfig": { "strategy": "freshness", "maxSize": 300, "maxAge": "30d", "timeout": "3s" }
+      "cacheConfig": { "strategy": "freshness", "maxSize": 1000, "maxAge": "30d", "timeout": "3s" }
     },
     {
       "name": "avatars",

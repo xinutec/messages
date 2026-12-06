@@ -39,6 +39,12 @@ describe('MessagesStore', () => {
     expect(store.conversations()[0].message_count).toBe(2);
   });
 
+  it('brings each conversation\'s newest page into the cache once the list is in', async () => {
+    const { store, api } = setup();
+    store.init();
+    await vi.waitFor(() => expect(api.messages).toHaveBeenCalledWith('irc', '7'));
+  });
+
   it('keeps the list it has when a refresh fails', () => {
     const { store, api } = setup();
     store.init();

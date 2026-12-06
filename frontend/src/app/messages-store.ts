@@ -3,6 +3,7 @@ import { Injectable, computed, inject, signal } from '@angular/core';
 
 import { MessagesApi } from './messages-api';
 import { Conversation, ConversationKind, Me, Origin } from './models';
+import { Prefetch } from './prefetch';
 
 /** The conversation list as the shell knows it. Only `loaded` has a list, so an
  *  empty one means empty. */
@@ -20,6 +21,7 @@ const ME_KEY = 'messages.me';
 @Injectable({ providedIn: 'root' })
 export class MessagesStore {
   private api = inject(MessagesApi);
+  private prefetch = inject(Prefetch);
   private readonly remembered = loadRememberedMe();
   readonly me = signal<Me | null>(this.remembered);
   /** Only a cold start with no remembered identity blocks on the loader. */
@@ -88,14 +90,16 @@ export class MessagesStore {
     this.me.set(null);
   }
 
-  /** Re-read the conversation list, when the reader returns to it. On error the
-   *  previous list stays: a stale list beats an empty one. */
+  /** Re-read the conversation list, when the reader returns to it, then bring
+   *  each conversation's newest page into the cache. On error the previous list
+   *  stays: a stale list beats an empty one. */
   refresh(): void {
     this.api.conversations().subscribe({
       next: (cs) => {
         this.fresh = true;
         this.noteAnswer();
         this.list.set({ state: 'loaded', conversations: cs });
+        void this.prefetch.run(cs);
       },
       error: (e: unknown) => {
         this.noteFailure(e);
