@@ -1,5 +1,5 @@
-//! JSON API. Every route requires a valid session (the `AuthUser` extractor),
-//! which in turn only exists for an allow-listed user.
+//! JSON API. Every route requires a valid session of an allow-listed user (the
+//! `AuthUser` extractor).
 
 use axum::Json;
 use axum::body::Body;
@@ -173,7 +173,24 @@ pub(super) async fn serve_held(
         .and_then(|c| HeaderValue::from_str(&c).ok())
         .unwrap_or(HeaderValue::from_static("application/octet-stream"));
     let headers = res.headers_mut();
+    // The type is the sender's word, and these bytes are served as this site:
+    // opened, a page would run as the signed-in reader. So nothing is sniffed,
+    // everything is sandboxed, and what a browser renders as a page downloads.
+    if !shown_in_place(ct.to_str().unwrap_or_default()) {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
     headers.insert(header::CONTENT_TYPE, ct);
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("sandbox"),
+    );
     // Held bytes never change under their id, so the client keeps them: going
     // back to a thread must not fetch every picture again. Private: they are a
     // signed-in reader's alone.
@@ -182,6 +199,22 @@ pub(super) async fn serve_held(
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
     Ok(res.map(Body::new))
+}
+
+/// Whether a held file of this type opens in place: a picture, a video, a
+/// sound or plain text, none of which runs. SVG is a document that can hold
+/// script, and a PDF viewer refuses a sandboxed page, so both download.
+fn shown_in_place(content_type: &str) -> bool {
+    let t = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    (t.starts_with("image/") && !t.starts_with("image/svg"))
+        || t.starts_with("video/")
+        || t.starts_with("audio/")
+        || t == "text/plain"
 }
 
 /// Serve what a blob lookup found, or 404 when it found nothing.

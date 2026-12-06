@@ -17,7 +17,11 @@ pub async fn attach(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
         let Some(body) = m.body.as_deref() else {
             continue;
         };
-        for url in crate::link_image::urls_in(body) {
+        // A link the fetcher would refuse is not offered.
+        for url in crate::link_image::urls_in(body)
+            .into_iter()
+            .filter(crate::link_fetch::public_host)
+        {
             wanted.push((crate::link_fetch::url_hash(&url), url.to_string(), i));
         }
     }

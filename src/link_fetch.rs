@@ -114,6 +114,58 @@ async fn ask_service(
     )))
 }
 
+/// Whether `url` names a host on the public web. The fetcher follows links
+/// strangers wrote, and its network policy carves out the private ranges but
+/// must leave it its own namespace, where the archive's services answer
+/// without a credential; so a name only the cluster resolves (no dot, or a
+/// `.svc`, `.local` or `.internal` one) and a non-public address are refused
+/// here too, at every hop.
+pub fn public_host(url: &Url) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr};
+    let v4 = |ip: Ipv4Addr| {
+        let [a, b, ..] = ip.octets();
+        !(ip.is_private()
+            || ip.is_loopback()
+            || ip.is_link_local()
+            || ip.is_unspecified()
+            || ip.is_broadcast()
+            || ip.is_multicast()
+            || ip.is_documentation()
+            // Carrier-grade NAT, 100.64.0.0/10.
+            || (a == 100 && (64..128).contains(&b)))
+    };
+    let v6 = |ip: Ipv6Addr| match ip.to_ipv4_mapped() {
+        Some(mapped) => v4(mapped),
+        None => {
+            let first = ip.segments()[0];
+            !(ip.is_loopback()
+                || ip.is_unspecified()
+                || ip.is_multicast()
+                // Unique local fc00::/7 and link-local fe80::/10.
+                || (first & 0xfe00) == 0xfc00
+                || (first & 0xffc0) == 0xfe80)
+        }
+    };
+    match url.host() {
+        Some(url::Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name.contains('.')
+                && ![
+                    ".svc",
+                    ".local",
+                    ".internal",
+                    ".localhost",
+                    ".cluster.local",
+                ]
+                .iter()
+                .any(|inward| name.ends_with(inward))
+        }
+        Some(url::Host::Ipv4(ip)) => v4(ip),
+        Some(url::Host::Ipv6(ip)) => v6(ip),
+        None => false,
+    }
+}
+
 /// Two GETs at most: the page, then the picture the page named. Returns None when
 /// the link is simply not an inlineable picture, which is not an error.
 pub async fn fetch_picture(
@@ -121,6 +173,9 @@ pub async fn fetch_picture(
     url: &Url,
     limits: Limits,
 ) -> Result<Option<(Vec<u8>, String)>> {
+    if !public_host(url) {
+        anyhow::bail!("not a public host");
+    }
     let res = client
         .get(url.clone())
         .timeout(limits.timeout)
@@ -153,6 +208,11 @@ pub async fn fetch_picture(
         return Ok(None);
     };
 
+    // Same origin as the page, which passed; checked again all the same, as
+    // the page's own redirects were.
+    if !public_host(&image_url) {
+        anyhow::bail!("the advertised picture is not on a public host");
+    }
     let res = client.get(image_url).timeout(limits.timeout).send().await?;
     let ct = header(&res, reqwest::header::CONTENT_TYPE).unwrap_or_default();
     // Check the image itself: the file behind a share can change.

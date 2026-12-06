@@ -1,5 +1,6 @@
 //! The fetch service: the one part of this app that reaches the open internet,
-//! and it holds no credentials, database or disk, so a hostile page finds
+//! and it holds no credentials, database or disk, and fetches only from public
+//! hosts ([`messages::link_fetch::public_host`]), so a hostile page finds
 //! nothing behind it. A service rather than a job, because a reader taps and
 //! waits.
 //!
@@ -41,7 +42,17 @@ async fn main() -> Result<()> {
     // A user agent, since the other end sees it.
     let client = reqwest::Client::builder()
         .user_agent("xinutec-messages/1.0 (link preview; one fetch per link, on request)")
-        .redirect(reqwest::redirect::Policy::limited(3))
+        // Three hops, each to a public host: a redirect is a stranger's word
+        // too.
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() >= 3 {
+                attempt.error("too many redirects")
+            } else if !messages::link_fetch::public_host(attempt.url()) {
+                attempt.error("a redirect to a host that is not public")
+            } else {
+                attempt.follow()
+            }
+        }))
         .build()?;
 
     let port: u16 = match std::env::var("PORT") {

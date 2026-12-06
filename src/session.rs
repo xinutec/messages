@@ -132,7 +132,8 @@ pub async fn destroy_session(pool: &MySqlPool, secret: &str, signed: &str) -> Re
     Ok(())
 }
 
-/// Extractor: rejects with 401 unless a valid session cookie is present.
+/// Extractor: 401 without a valid session cookie, 403 for a session whose
+/// user is no longer on the allow-list.
 pub struct AuthUser(pub UserSession);
 
 impl<S> FromRequestParts<S> for AuthUser
@@ -149,6 +150,11 @@ where
         let user = get_session(&app.pool, &app.cfg.session_secret, cookie.value())
             .await?
             .ok_or(AppError::Unauthorized)?;
+        // Checked on every request, not only at sign-in, so taking someone
+        // off the list shuts them out at once.
+        if !app.cfg.is_allowed(&user.user_id) {
+            return Err(AppError::Forbidden);
+        }
         Ok(AuthUser(user))
     }
 }

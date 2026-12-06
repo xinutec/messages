@@ -132,6 +132,31 @@ async fn a_real_session_gets_in() {
     );
 }
 
+/// The allow-list is the app's boundary on every request, not only at sign-in:
+/// someone taken off it is out at once, though their session has not expired.
+#[tokio::test]
+async fn a_session_ends_when_its_user_leaves_the_allow_list() {
+    let Some(pool) = pool().await else { return };
+    let cookie = session::create_session(
+        &pool,
+        SECRET,
+        &UserSession {
+            user_id: "removed".to_string(),
+            display_name: "Removed".to_string(),
+        },
+    )
+    .await
+    .expect("create session");
+    assert_eq!(
+        go(&pool, "GET", "/api/me", Some(&cookie)).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        go(&pool, "GET", "/api/conversations", Some(&cookie)).await,
+        StatusCode::FORBIDDEN
+    );
+}
+
 /// A cursor this server did not give, and a switch that does not exist, are
 /// refused rather than read as something else.
 #[tokio::test]
@@ -275,6 +300,81 @@ async fn a_held_file_is_kept_by_the_client_and_served_in_parts() {
     assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
     let body = axum::body::to_bytes(res.into_body(), 64).await.unwrap();
     assert_eq!(&body[..], b"really");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A held file's type is the sender's word, so nothing held may run as this
+/// site: every one is sandboxed and never sniffed, and any type a browser could
+/// execute or render as a page is a download rather than a page.
+#[tokio::test]
+async fn a_held_file_cannot_run_as_this_site() {
+    let Some(pool) = pool().await else { return };
+    let dir = std::env::temp_dir().join(format!("messages-hostile-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("held"), b"<script>fetch('/api/me')</script>").unwrap();
+    let cookie = signed_in(&pool).await;
+    let app = messages::routes::router(AppState::new(
+        pool.clone(),
+        messages::config::Config {
+            link_images_dir: dir.to_string_lossy().into_owned(),
+            ..support::config()
+        },
+        reqwest::Client::new(),
+        None,
+    ));
+    for (i, (content_type, inline)) in [
+        ("text/html", false),
+        ("image/svg+xml", false),
+        ("application/xhtml+xml", false),
+        ("application/pdf", false),
+        ("image/png", true),
+        ("video/mp4", true),
+        ("audio/aac", true),
+        ("text/plain", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let hash = format!("{:060}{i:04}", std::process::id());
+        sqlx::query(
+            "INSERT INTO link_images (url_hash, url, state, content_type, stored_name)
+             VALUES (?, 'https://example.org/x', 'ok', ?, 'held')
+             ON DUPLICATE KEY UPDATE state = 'ok', content_type = VALUES(content_type),
+                                     stored_name = 'held'",
+        )
+        .bind(&hash)
+        .bind(content_type)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let req = Request::get(format!("/api/link-images/{hash}"))
+            .header("cookie", format!("{}={cookie}", session::COOKIE_NAME))
+            .body(Body::empty())
+            .unwrap();
+        let res = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status(), StatusCode::OK, "{content_type}");
+        let header = |name: &str| {
+            res.headers()
+                .get(name)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            header("x-content-type-options").as_deref(),
+            Some("nosniff"),
+            "{content_type}"
+        );
+        assert_eq!(
+            header("content-security-policy").as_deref(),
+            Some("sandbox"),
+            "{content_type}"
+        );
+        assert_eq!(
+            header("content-disposition").as_deref(),
+            (!inline).then_some("attachment"),
+            "{content_type}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

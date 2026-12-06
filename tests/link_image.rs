@@ -216,3 +216,33 @@ fn links_are_found_as_the_page_finds_them() {
         assert_eq!(urls_in(text), want, "in {text:?}");
     }
 }
+
+/// The fetcher follows links strangers wrote, so it reaches only the public
+/// web: never a name the cluster resolves inward, nor a private address. The
+/// network policy carves out the private ranges; this also keeps it off its
+/// own namespace's services, which that policy must let the archive reach.
+#[test]
+fn only_a_public_host_is_fetched() {
+    use messages::link_fetch::public_host;
+    let ok = |u: &str| public_host(&url::Url::parse(u).unwrap());
+    assert!(ok("https://cloud.example.org/s/abc"));
+    assert!(ok("http://93.184.215.14/x.png"));
+    for inward in [
+        "http://signal-cli-rest-api:8080/v1/qrcodelink?device_name=x",
+        "http://signal-db:3306/",
+        "http://messages.signal.svc.cluster.local/api/me",
+        "http://kubernetes.default.svc/",
+        "http://router.local/",
+        "http://localhost/",
+        "http://127.0.0.1/",
+        "http://10.100.0.12:5555/",
+        "http://192.168.1.1/",
+        "http://172.20.0.1/",
+        "http://169.254.169.254/latest/meta-data",
+        "http://[::1]/",
+        "http://[fd00::1]/",
+        "http://0.0.0.0/",
+    ] {
+        assert!(!ok(inward), "{inward} must not be fetched");
+    }
+}
