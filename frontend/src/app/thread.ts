@@ -30,6 +30,7 @@ import {
   hostOf,
   eventText,
   isEmpty,
+  isJumbo,
   isPlain,
   UNSHOWN,
   mib,
@@ -268,6 +269,7 @@ export class Thread {
   readonly dayGroups = computed(() => dayGroups(this.rendered()));
   readonly startsRun = computed(() => runStarts(this.rendered()));
   protected readonly eventText = eventText;
+  protected readonly isJumbo = isJumbo;
   protected readonly isEmpty = isEmpty;
   protected readonly unshown = UNSHOWN;
   protected readonly isPlain = isPlain;

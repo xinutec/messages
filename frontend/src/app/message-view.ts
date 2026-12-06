@@ -70,6 +70,15 @@ export function isPlain(m: Message): boolean {
   return !!m.body && onlyWords(m);
 }
 
+/** One emoji: a pictograph with its modifiers and joins, or a flag. */
+const EMOJI = String.raw`(?:\p{Regional_Indicator}{2}|\p{Extended_Pictographic}(?:\uFE0F|\p{Emoji_Modifier}|\u200D\p{Extended_Pictographic})*)`;
+const JUMBO = new RegExp(`^\\s*(?:${EMOJI}\\s*){1,3}$`, 'u');
+
+/** One to three emoji and nothing else, which Signal draws large and bare. */
+export function isJumbo(m: Message): boolean {
+  return isPlain(m) && JUMBO.test(m.body ?? '');
+}
+
 /** What a message with nothing to draw says instead, on screen and in a copy. */
 export const UNSHOWN = "a message this archive can't show";
 

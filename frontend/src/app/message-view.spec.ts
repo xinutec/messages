@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { attachmentUrl, deliveryLabel, hostOf, isEmpty, isPlain, mib, reactors, runStarts } from './message-view';
+import { attachmentUrl, deliveryLabel, hostOf, isEmpty, isJumbo, isPlain, mib, reactors, runStarts } from './message-view';
 import { Attachment, Delivery } from './models';
 import { testMessage } from './test-message';
 
@@ -56,5 +56,13 @@ describe('how a message is shown', () => {
     const said = (id: string, ts: number) => testMessage({ id, ts, sender: 'Alice' });
     const happened = testMessage({ id: 'e', ts: 150, sender: 'Alice', kind: 'event', body: 'started a group call' });
     expect([...runStarts([said('1', 100), happened, said('2', 200)])]).toEqual(['1', 'e', '2']);
+  });
+
+  it('draws one to three emoji alone large, as Signal does', () => {
+    const said = (body: string) => testMessage({ body });
+    for (const body of ['👌', '💪', '👍👍👍', '👌🏽', '🇳🇱', '👨‍👩‍👧', '❤️', ' 🎉 ']) expect(isJumbo(said(body)), body).toBe(true);
+    for (const body of ['ok 👍', '👍👍👍👍', '1', '#', ':)', '']) expect(isJumbo(said(body)), body).toBe(false);
+    // Anything beside the words keeps the bubble.
+    expect(isJumbo(testMessage({ body: '👌', deleted: true }))).toBe(false);
   });
 });

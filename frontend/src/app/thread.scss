@@ -139,8 +139,10 @@
   user-select: none;
 }
 
-// A message's bubble. Tight within one sender's run, a gap where the next begins.
+// A message's bubble, as wide as what it holds, up to its cap. Tight within one
+// sender's run, a gap where the next begins.
 .msg {
+  width: fit-content;
   max-width: 70%;
   margin: 2px 0;
   padding: 0.35rem 0.65rem 0.25rem;
@@ -237,9 +239,19 @@
   }
 }
 
+// A few emoji alone, large and bare, as Signal draws them; the time stays.
+.msg.jumbo {
+  background: none;
+  padding-inline: 0;
+  > .body {
+    font: var(--mat-sys-display-small);
+  }
+}
+
 // Something that happened rather than something said (`kind: event`): a quiet
 // line across the thread, no bubble, as Signal draws a pin or a call.
 .msg.event {
+  width: auto;
   max-width: none;
   margin: 0.6rem 0;
   padding: 0 1rem;

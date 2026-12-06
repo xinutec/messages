@@ -4052,6 +4052,43 @@ async fn a_signal_pin_reads_as_an_act_and_a_profile_key_update_is_not_shown() {
     );
 }
 
+/// The Google Chat sync names a direct chat "DM with A / B"; the list names
+/// it by its people, as the other origins do. Its "Mentions" view is a
+/// shortcut, not a conversation, and is not listed.
+#[tokio::test]
+async fn a_google_chat_dm_is_named_by_its_people_and_a_shortcut_is_not_listed() {
+    let Some(pool) = seeded_pool().await else {
+        return;
+    };
+    sqlx::query(
+        "INSERT INTO gchat_conversations (group_id, name, is_dm) VALUES
+         ('gc-two','DM with Martin Example / Will Example',1),
+         ('gc-one','DM with Herve Example',1),
+         ('gc-short','Shortcut-MENTIONS',0)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let convs = archive::list_conversations(&pool).await.unwrap();
+    let name = |id: &str| {
+        convs
+            .iter()
+            .find(|c| c.origin == Origin::Gchat && c.id == id)
+            .map(|c| c.name.clone())
+    };
+    assert_eq!(
+        name("gc-two"),
+        Some(Some("Martin Example, Will Example".into()))
+    );
+    assert_eq!(name("gc-one"), Some(Some("Herve Example".into())));
+    assert_eq!(
+        name("gc2"),
+        Some(Some("Team".into())),
+        "a group keeps its name"
+    );
+    assert_eq!(name("gc-short"), None, "a shortcut is no conversation");
+}
+
 /// Row ids are integers here and text on the wire: the frontend keys on them as
 /// strings, and its generated types say `string`.
 #[tokio::test]

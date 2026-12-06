@@ -20,7 +20,7 @@
     {
       "name": "avatars",
       "urls": ["/api/conversations/*/*/avatar**"],
-      "cacheConfig": { "strategy": "performance", "maxSize": 200, "maxAge": "30d" }
+      "cacheConfig": { "strategy": "performance", "maxSize": 1000, "maxAge": "30d" }
     }
   ],
   "assetGroups": [

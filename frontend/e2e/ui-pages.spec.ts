@@ -769,6 +769,45 @@ test("a deleted message: revealed on click @ phone width", async ({ page }, test
   await expectCleanLayout(page, testInfo);
 });
 
+/** A bubble is as wide as what it holds, as Signal draws it: a short word in a
+ *  short bubble, and a photo or a video alone with no empty strip beside it.
+ *  Every bubble was its full cap wide, whatever it held. */
+test("a bubble is as wide as what it holds @ phone width", async ({ page }) => {
+  const picture = (w: number, h: number) =>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="${w}" height="${h}" fill="#5a6e96"/></svg>`;
+  const alone = (id: string, ts: number, out: boolean, attachment: string, type: string) =>
+    testMessage({ id, ts: Date.UTC(2026, 0, 1, 12, ts), sender: out ? "Test User" : "Alice Andersson", is_outgoing: out,
+      body: null, attachments: [{ id: attachment, content_type: type, file_name: null, size: 4096, available: true, fetch: null, transcript: null }] });
+  await mockApi(page);
+  await page.route("**/api/conversations/**/messages**", (r) =>
+    r.fulfill({ json: { messages: [
+      alone("w1", 1, false, "wide", "image/svg+xml"),
+      // Portrait, as phones take them: the height cap binds, not the width's.
+      alone("w2", 2, true, "tall", "image/svg+xml"),
+      alone("w3", 3, false, "v24", "video/webm"),
+      alone("w4", 4, false, "vtall", "video/webm"),
+      testMessage({ id: "w5", ts: Date.UTC(2026, 0, 1, 12, 5), sender: "Test User", is_outgoing: true, body: "Ja" }),
+    ], has_more: false, next_cursor: null, prev_cursor: null } satisfies MessagesPage }),
+  );
+  await page.route("**/api/attachments/wide", (r) => r.fulfill({ contentType: "image/svg+xml", body: picture(1600, 1200) }));
+  await page.route("**/api/attachments/tall", (r) => r.fulfill({ contentType: "image/svg+xml", body: picture(964, 1280) }));
+  await page.route("**/api/attachments/vtall", (r) => r.fulfill({ contentType: "video/webm", path: "e2e/portrait.webm" }));
+  await page.goto("/conversation/signal/dm:a");
+  for (const id of ["w3", "w4"]) {
+    await page.locator(`.msg[data-id="${id}"] video`).evaluate(
+      (v: HTMLVideoElement) => v.readyState >= 1 || new Promise((ok) => v.addEventListener("loadedmetadata", ok, { once: true })),
+    );
+  }
+  for (const id of ["w1", "w2", "w3", "w4"]) {
+    const bubble = (await page.locator(`.msg[data-id="${id}"]`).boundingBox())!;
+    const media = (await page.locator(`.msg[data-id="${id}"] :is(img, video)`).boundingBox())!;
+    // The bubble's own padding either side, and no more.
+    expect(bubble.width - media.width, id).toBeLessThanOrEqual(2 * 0.65 * 16 + 2);
+  }
+  const short = (await page.locator('.msg[data-id="w5"]').boundingBox())!;
+  expect(short.width, "a short word, a short bubble").toBeLessThan(page.viewportSize()!.width / 3);
+});
+
 test("open an IRC thread — the composer: lays out cleanly @ phone width", async ({ page }, testInfo) => {
   await mockApi(page);
   await page.goto("/conversation/irc/7");

@@ -114,7 +114,7 @@
                     <span>{{ eventText(m) }}</span>
                   </div>
                 } @else {
-                <div class="msg" [class.out]="m.is_outgoing" [class.first]="startsRun().has(m.id)" [class.plain]="isPlain(m)" [class.landed]="landedId() === m.id" [class.picked]="picking.ids().has(m.id)" [attr.data-id]="m.id" [attr.data-ts]="m.ts" [style.translate]="swipe.shift(m.id)">
+                <div class="msg" [class.out]="m.is_outgoing" [class.first]="startsRun().has(m.id)" [class.plain]="isPlain(m)" [class.jumbo]="isJumbo(m)" [class.landed]="landedId() === m.id" [class.picked]="picking.ids().has(m.id)" [attr.data-id]="m.id" [attr.data-ts]="m.ts" [style.translate]="swipe.shift(m.id)">
                   <!-- Who speaks, once per run, and only where the bar does not already say. -->
                   @if (!m.is_outgoing && namesSenders() && startsRun().has(m.id)) {
                     <!-- Coloured by who it is, not what they are called: see `senderHue`. -->

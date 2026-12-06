@@ -28,6 +28,8 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
               FROM gchat_messages GROUP BY group_id
           ) s ON s.group_id = g.group_id
           LEFT JOIN gchat_messages l ON l.group_id = g.group_id AND l.ts_us = s.last_ts_us
+          -- Google Chat's own views, such as Mentions, are no conversations.
+          WHERE g.name IS NULL OR g.name NOT LIKE 'Shortcut-%'
           ORDER BY l.id DESC",
     )
     .fetch_all(pool)
@@ -41,7 +43,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
         out.push(Conversation {
             origin: Origin::Gchat,
             id: r.try_get("id")?,
-            name: r.try_get("name")?,
+            name: r.try_get::<Option<String>, _>("name")?.map(people),
             kind: kind_from_is_dm(r.try_get("is_dm")?),
             network: None,
             message_count: r.try_get("cnt")?,
@@ -54,6 +56,15 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
         });
     }
     Ok(out)
+}
+
+/// A direct chat by its people: the sync names it "DM with A / B", which the
+/// importer reads to tell it from a group.
+fn people(name: String) -> String {
+    match name.strip_prefix("DM with ") {
+        Some(names) => names.replace(" / ", ", "),
+        None => name,
+    }
 }
 
 pub(super) async fn page(
