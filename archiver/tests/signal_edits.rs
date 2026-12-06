@@ -45,6 +45,7 @@ fn original(sender: &str, ts: i64) -> Message {
         mentions: Vec::new(),
         previews: Vec::new(),
         group_call: None,
+        event: None,
     }
 }
 

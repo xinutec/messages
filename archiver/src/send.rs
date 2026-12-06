@@ -190,6 +190,7 @@ async fn archive(db: &Db, send: &SignalSend, ts: i64) -> anyhow::Result<()> {
         mentions: Vec::new(),
         previews: Vec::new(),
         group_call: None,
+        event: None,
     };
     db.upsert_conversation(&m.thread_id).await?;
     if let Some(id) = db.insert_message(&m).await? {

@@ -58,7 +58,9 @@ current), `signal_receipts`, `signal_call_events`, `signal_text_styles`,
 as it arrived, from which later columns are backfilled. Identities are ACI
 UUIDs, E.164 as fallback. Deletes flag the row and edits are separate rows whose
 `edit_of_ts` names the original, also when Signal named an earlier edit;
-nothing is overwritten.
+nothing is overwritten. A row with no words of its own may say what it did
+instead in `event`: a pin or unpin of the message `event_target_ts` from
+`event_target_author`, or a profile-key update.
 
 Group threads are keyed by signal-cli's group id (base64 `groupInfo.groupId`).
 The Android export carries each group's master key instead, so the importer maps

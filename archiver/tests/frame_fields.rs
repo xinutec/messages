@@ -6,8 +6,8 @@
 
 use serde_json::{Value, json};
 use signal_archiver::db::{
-    BACKFILL_GROUP_CALLS, BACKFILL_LINK_PREVIEWS, BACKFILL_MENTIONS, BACKFILL_PREVIEW_IMAGES,
-    BACKFILL_QUOTES, BACKFILL_TEXT_STYLES, Db,
+    BACKFILL_EVENTS, BACKFILL_GROUP_CALLS, BACKFILL_LINK_PREVIEWS, BACKFILL_MENTIONS,
+    BACKFILL_PREVIEW_IMAGES, BACKFILL_QUOTES, BACKFILL_TEXT_STYLES, Db,
 };
 use signal_archiver::parse::{Action, parse_frame};
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
@@ -430,4 +430,126 @@ async fn the_backfill_reads_group_calls_from_the_kept_frames() {
         Some("f1e2d3c4b5a69788")
     );
     assert_eq!(era_of(&pool, &me, ts + 2).await, None);
+}
+
+/// Our pin of one of their messages, synced from the phone: a real frame's
+/// fields, with the ids replaced.
+fn our_pin(me: &str, ts: i64, them: &str, target: i64) -> Value {
+    sent(
+        me,
+        ts,
+        json!({"message": null, "pinMessage": {"pinDurationSeconds": 604800,
+               "targetAuthor": them, "targetAuthorNumber": null,
+               "targetAuthorUuid": them, "targetSentTimestamp": target}}),
+    )
+}
+
+/// The same pin taken back.
+fn our_unpin(me: &str, ts: i64, them: &str, target: i64) -> Value {
+    sent(
+        me,
+        ts,
+        json!({"message": null, "unpinMessage": {"targetAuthor": them,
+               "targetAuthorNumber": null, "targetAuthorUuid": them,
+               "targetSentTimestamp": target}}),
+    )
+}
+
+/// Their app handing over the key to their name and picture: no words, and
+/// nothing Signal shows in the chat.
+fn their_profile_key(them: &str, ts: i64) -> Value {
+    json!({"envelope": {"sourceUuid": them, "timestamp": ts,
+        "dataMessage": {"expiresInSeconds": 0, "hasProfileKey": true,
+                        "isEndSession": false, "isExpirationUpdate": false,
+                        "isProfileKeyUpdate": true, "message": null,
+                        "timestamp": ts, "viewOnce": false}}})
+}
+
+async fn event_of(
+    pool: &MySqlPool,
+    sender: &str,
+    ts: i64,
+) -> (Option<String>, Option<i64>, Option<String>) {
+    sqlx::query_as(
+        "SELECT CAST(event AS CHAR), event_target_ts, event_target_author
+           FROM messages WHERE sender_uuid = ? AND server_ts = ?",
+    )
+    .bind(sender)
+    .bind(ts)
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn the_ingester_keeps_what_a_pin_points_at_and_marks_a_profile_key_update() {
+    let Some((db, pool)) = connect().await else {
+        return;
+    };
+    let (me, ts) = ids(5);
+    let them = format!("{me}-them");
+    ingest(&db, &our_pin(&me, ts, &them, ts - 7)).await;
+    ingest(&db, &our_unpin(&me, ts + 1, &them, ts - 7)).await;
+    ingest(&db, &their_profile_key(&them, ts + 2)).await;
+    ingest(&db, &styled(&me, ts + 3)).await;
+    assert_eq!(
+        event_of(&pool, &me, ts).await,
+        (Some("pin".into()), Some(ts - 7), Some(them.clone()))
+    );
+    assert_eq!(
+        event_of(&pool, &me, ts + 1).await,
+        (Some("unpin".into()), Some(ts - 7), Some(them.clone()))
+    );
+    assert_eq!(
+        event_of(&pool, &them, ts + 2).await,
+        (Some("profile_key".into()), None, None)
+    );
+    assert_eq!(event_of(&pool, &me, ts + 3).await, (None, None, None));
+}
+
+/// Rows stored before the columns existed learn from the kept frames what
+/// they were; a text message gains nothing.
+#[tokio::test]
+async fn the_backfill_reads_pins_and_profile_key_updates_from_the_kept_frames() {
+    let Some((db, pool)) = connect().await else {
+        return;
+    };
+    let (me, ts) = ids(6);
+    let them = format!("{me}-them");
+    for (frame, sender, t, body, out) in [
+        (our_pin(&me, ts, &them, ts - 7), &me, ts, None, 1),
+        (our_unpin(&me, ts + 1, &them, ts - 7), &me, ts + 1, None, 1),
+        (their_profile_key(&them, ts + 2), &them, ts + 2, None, 0),
+        (styled(&me, ts + 3), &me, ts + 3, Some("Hello"), 1),
+    ] {
+        assert!(db.record_signal_frame(&frame).await.unwrap());
+        sqlx::query(
+            "INSERT INTO messages (thread_id, sender_uuid, server_ts, body, is_outgoing)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(format!("dm:{them}"))
+        .bind(sender)
+        .bind(t)
+        .bind(body)
+        .bind(out)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    for _ in 0..2 {
+        sqlx::query(BACKFILL_EVENTS).execute(&pool).await.unwrap();
+    }
+    assert_eq!(
+        event_of(&pool, &me, ts).await,
+        (Some("pin".into()), Some(ts - 7), Some(them.clone()))
+    );
+    assert_eq!(
+        event_of(&pool, &me, ts + 1).await,
+        (Some("unpin".into()), Some(ts - 7), Some(them.clone()))
+    );
+    assert_eq!(
+        event_of(&pool, &them, ts + 2).await,
+        (Some("profile_key".into()), None, None)
+    );
+    assert_eq!(event_of(&pool, &me, ts + 3).await, (None, None, None));
 }

@@ -160,8 +160,9 @@ impl Db {
             "INSERT IGNORE INTO messages
                 (thread_id, sender_uuid, server_ts, body, quote_target_ts, is_outgoing,
                  server_received_ts, server_delivered_ts, expires_in_seconds,
-                 quote_author_uuid, quote_text, group_call_era)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 quote_author_uuid, quote_text, group_call_era,
+                 event, event_target_ts, event_target_author)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(m.thread_id.to_string())
         .bind(&m.sender)
@@ -175,6 +176,9 @@ impl Db {
         .bind(m.quote_author.as_deref())
         .bind(m.quote_text.as_deref())
         .bind(m.group_call.as_deref())
+        .bind(m.event.as_ref().map(crate::parse::Event::as_str))
+        .bind(m.event.as_ref().and_then(|e| e.target()).map(|(ts, _)| ts))
+        .bind(m.event.as_ref().and_then(|e| e.target()).map(|(_, a)| a))
         .execute(&self.pool)
         .await?;
         Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))

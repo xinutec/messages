@@ -15,7 +15,7 @@ fn incoming_text_dm() {
     let p = parse_frame(&f);
     assert_eq!(
         p.action,
-        Action::Message(Message {
+        Action::Message(Box::new(Message {
             thread_id: ThreadId::Dm("u1".into()),
             sender: "u1".into(),
             server_ts: 1000,
@@ -32,7 +32,8 @@ fn incoming_text_dm() {
             mentions: vec![],
             previews: vec![],
             group_call: None,
-        })
+            event: None,
+        }))
     );
     assert_eq!(
         p.contact,
@@ -54,7 +55,7 @@ fn outgoing_sync_dm_keys_thread_by_destination() {
     let p = parse_frame(&f);
     assert_eq!(
         p.action,
-        Action::Message(Message {
+        Action::Message(Box::new(Message {
             thread_id: ThreadId::Dm("u2".into()),
             sender: "me".into(),
             server_ts: 2000,
@@ -72,7 +73,8 @@ fn outgoing_sync_dm_keys_thread_by_destination() {
             mentions: vec![],
             previews: vec![],
             group_call: None,
-        })
+            event: None,
+        }))
     );
     assert_eq!(p.contact, None, "outgoing sync should not upsert a contact");
     assert_eq!(p.dm_name, None);

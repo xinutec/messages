@@ -103,6 +103,66 @@ pub struct Message {
     /// The call a `groupCallUpdate` announces: its `eraId`, shared by every
     /// update of one call. The message then has no text of its own.
     pub group_call: Option<String>,
+    /// What a message with no words of its own did instead.
+    pub event: Option<Event>,
+}
+
+/// A message that is an act rather than words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// Pinned the message `target_ts` from `author` to the conversation.
+    Pin { target_ts: i64, author: String },
+    /// Took that pin back.
+    Unpin { target_ts: i64, author: String },
+    /// The sender's app handing over the key to their name and picture; the
+    /// chat shows nothing for it.
+    ProfileKey,
+}
+
+impl Event {
+    /// The `messages.event` value.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Event::Pin { .. } => "pin",
+            Event::Unpin { .. } => "unpin",
+            Event::ProfileKey => "profile_key",
+        }
+    }
+
+    /// The pinned message, as its timestamp and author.
+    pub fn target(&self) -> Option<(i64, &str)> {
+        match self {
+            Event::Pin { target_ts, author } | Event::Unpin { target_ts, author } => {
+                Some((*target_ts, author))
+            }
+            Event::ProfileKey => None,
+        }
+    }
+}
+
+/// A pin or unpin's target, from its `targetSentTimestamp` and author.
+fn pin_target(p: &Value) -> Option<(i64, String)> {
+    let ts = int(p, "targetSentTimestamp")?;
+    let author = id_of(p.get("targetAuthorUuid"), p.get("targetAuthor"));
+    (!author.is_empty()).then_some((ts, author))
+}
+
+/// What a data message did instead of saying something, if it did.
+fn event(msg: &Value) -> Option<Event> {
+    if let Some((target_ts, author)) = msg.get("pinMessage").and_then(pin_target) {
+        return Some(Event::Pin { target_ts, author });
+    }
+    if let Some((target_ts, author)) = msg.get("unpinMessage").and_then(pin_target) {
+        return Some(Event::Unpin { target_ts, author });
+    }
+    let said_nothing = msg.get("message").and_then(Value::as_str).is_none()
+        && msg
+            .get("attachments")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+        && msg.get("sticker").is_none();
+    (said_nothing && msg.get("isProfileKeyUpdate").and_then(Value::as_bool) == Some(true))
+        .then_some(Event::ProfileKey)
 }
 
 /// A link preview the sender's app attached. Empty strings are absent.
@@ -240,7 +300,8 @@ pub struct Edit {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
-    Message(Message),
+    // Boxed: a message is far larger than any other action.
+    Message(Box<Message>),
     Reaction(Reaction),
     Edit(Edit),
     Delete {
@@ -492,7 +553,7 @@ fn payload_action(
         .map(|atts| atts.iter().map(attachment).collect())
         .unwrap_or_default();
 
-    Action::Message(Message {
+    Action::Message(Box::new(Message {
         thread_id,
         sender: sender.to_string(),
         server_ts: ts,
@@ -513,7 +574,8 @@ fn payload_action(
             .and_then(|g| g.get("eraId"))
             .and_then(Value::as_str)
             .map(str::to_string),
-    })
+        event: event(msg),
+    }))
 }
 
 /// Build an Edit action from an edit's inner dataMessage (same shape as a

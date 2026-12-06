@@ -109,6 +109,30 @@ pub const BACKFILL_GROUP_CALLS: &str = r"UPDATE messages m
          AND (JSON_EXISTS(f.frame, '$.envelope.dataMessage.groupCallUpdate.eraId')
            OR JSON_EXISTS(f.frame, '$.envelope.syncMessage.sentMessage.groupCallUpdate.eraId'))";
 
+/// Migration v67; public so tests run the statement the migration runs.
+pub const BACKFILL_EVENTS: &str = r"UPDATE messages m
+        JOIN signal_frames f ON f.envelope_ts = m.server_ts AND f.source_uuid = m.sender_uuid
+        JOIN JSON_TABLE(
+                 COALESCE(JSON_EXTRACT(f.frame, '$.envelope.dataMessage'),
+                          JSON_EXTRACT(f.frame, '$.envelope.syncMessage.sentMessage')),
+                 '$' COLUMNS (
+                     pin_ts BIGINT PATH '$.pinMessage.targetSentTimestamp',
+                     pin_author VARCHAR(64) PATH '$.pinMessage.targetAuthorUuid',
+                     unpin_ts BIGINT PATH '$.unpinMessage.targetSentTimestamp',
+                     unpin_author VARCHAR(64) PATH '$.unpinMessage.targetAuthorUuid',
+                     profile_key VARCHAR(8) PATH '$.isProfileKeyUpdate',
+                     words TEXT PATH '$.message'
+                 )) x
+         SET m.event = CASE WHEN x.pin_ts IS NOT NULL THEN 'pin'
+                            WHEN x.unpin_ts IS NOT NULL THEN 'unpin'
+                            ELSE 'profile_key' END,
+             m.event_target_ts = COALESCE(x.pin_ts, x.unpin_ts),
+             m.event_target_author = COALESCE(x.pin_author, x.unpin_author)
+       WHERE m.event IS NULL
+         AND (x.pin_ts IS NOT NULL OR x.unpin_ts IS NOT NULL
+              OR (x.profile_key = 'true' AND x.words IS NULL AND m.body IS NULL
+                  AND NOT EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id)))";
+
 pub(super) const MIGRATIONS: &[&str] = &[
     // v0: people, keyed by ACI UUID (E.164 when there is none).
     r"CREATE TABLE IF NOT EXISTS contacts (
@@ -725,4 +749,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
     // sends, so the row is written from Signal's send receipt rather than from a
     // frame, and the viewer says so.
     r"ALTER TABLE messages ADD COLUMN sent_here TINYINT(1) NOT NULL DEFAULT 0",
+    // v66: what a message with no words of its own did instead: pinned or
+    // unpinned the message `event_target_ts` from `event_target_author`, or
+    // handed over the sender's profile key, which the chat does not show.
+    r"ALTER TABLE messages
+        ADD COLUMN event ENUM('pin','unpin','profile_key') NULL,
+        ADD COLUMN event_target_ts BIGINT NULL,
+        ADD COLUMN event_target_author VARCHAR(64) NULL",
+    // v67: backfill v66 from `signal_frames`.
+    BACKFILL_EVENTS,
 ];

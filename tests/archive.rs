@@ -3955,6 +3955,93 @@ async fn a_signal_group_call_shows_once_as_its_first_update() {
     );
 }
 
+/// A pin and its unpin read as things their sender did, naming the message
+/// they point at; a profile-key update, which Signal never shows, is not shown
+/// and not counted.
+#[tokio::test]
+async fn a_signal_pin_reads_as_an_act_and_a_profile_key_update_is_not_shown() {
+    let Some(pool) = seeded_pool().await else {
+        return;
+    };
+    let thread = "dm:pins";
+    sqlx::query("INSERT INTO conversations (thread_id, type, name) VALUES (?, 'dm', 'Pins')")
+        .bind(thread)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (sender, ts, body, out, event, target_ts) in [
+        (
+            "alice",
+            9_041_000i64,
+            Some("bring a real stollen"),
+            0i8,
+            None,
+            None,
+        ),
+        ("me", 9_042_000, None, 1, Some("pin"), Some(9_041_000i64)),
+        ("me", 9_043_000, None, 1, Some("pin"), Some(9_040_000)),
+        ("alice", 9_044_000, None, 0, Some("profile_key"), None),
+        ("me", 9_045_000, None, 1, Some("unpin"), Some(9_041_000)),
+        ("alice", 9_046_000, None, 0, Some("profile_key"), None),
+    ] {
+        sqlx::query(
+            "INSERT INTO messages (thread_id, sender_uuid, server_ts, body, is_outgoing,
+                                   event, event_target_ts, event_target_author)
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'alice')",
+        )
+        .bind(thread)
+        .bind(sender)
+        .bind(ts)
+        .bind(body)
+        .bind(out)
+        .bind(event)
+        .bind(target_ts)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let page = archive::messages_page(&pool, Origin::Signal, thread, None, 50, PageDir::Older)
+        .await
+        .unwrap();
+    let shown: Vec<_> = page
+        .messages
+        .iter()
+        .map(|m| (m.ts, m.kind, m.body.as_deref()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            (
+                9_041_000,
+                MessageKind::Message,
+                Some("bring a real stollen")
+            ),
+            (
+                9_042_000,
+                MessageKind::Action,
+                Some("pinned \u{201c}bring a real stollen\u{201d}")
+            ),
+            // A pinned message the archive does not hold.
+            (9_043_000, MessageKind::Action, Some("pinned a message")),
+            (
+                9_045_000,
+                MessageKind::Action,
+                Some("unpinned \u{201c}bring a real stollen\u{201d}")
+            ),
+        ]
+    );
+
+    let convs = archive::list_conversations(&pool).await.unwrap();
+    let c = convs.iter().find(|c| c.id == thread).unwrap();
+    assert_eq!(c.message_count, 4);
+    assert_eq!(c.last_ts, Some(9_045_000));
+    assert_eq!(
+        c.last.as_ref().unwrap().text.as_deref(),
+        Some("unpinned a message")
+    );
+}
+
 /// Row ids are integers here and text on the wire: the frontend keys on them as
 /// strings, and its generated types say `string`.
 #[tokio::test]

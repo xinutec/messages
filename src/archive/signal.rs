@@ -14,6 +14,20 @@ use super::*;
 /// wherever messages are shown or counted.
 const GROUP_CALL: &str = "started a group call";
 
+/// What a pin or an unpin did, naming the message it points at when the
+/// archive holds it; `None` for an act the thread does not show.
+fn pin_text(event: &str, pinned: Option<String>) -> Option<String> {
+    let verb = match event {
+        "pin" => "pinned",
+        "unpin" => "unpinned",
+        _ => return None,
+    };
+    Some(match excerpt(pinned.as_deref()) {
+        Some(words) => format!("{verb} \u{201c}{words}\u{201d}"),
+        None => format!("{verb} a message"),
+    })
+}
+
 pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>> {
     let mut out = Vec::new();
     // An edit's revision rows are versions, not messages: the page leaves them
@@ -31,12 +45,13 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
                  COALESCE(rv.id, l.id) AS last_id, l.deleted AS last_deleted, l.is_outgoing AS last_out,
                  CASE WHEN rv.id IS NULL THEN l.body ELSE rv.body END AS last_text,
                  COALESCE(ct.display_name, l.sender_uuid) AS last_sender,
-                 l.group_call_era AS last_call,
+                 l.group_call_era AS last_call, CAST(l.event AS CHAR) AS last_event,
                  (SELECT a.content_type FROM attachments a
                    WHERE a.message_id = l.id ORDER BY a.id LIMIT 1) AS last_media,
                  (SELECT COUNT(*) FROM messages u
                    WHERE u.thread_id = c.thread_id AND u.is_outgoing = 0
                      AND u.edit_of_ts IS NULL AND u.deleted = 0
+                     AND NOT (u.event <=> 'profile_key')
                      AND (u.group_call_era IS NULL OR NOT EXISTS (
                          SELECT 1 FROM messages g
                           WHERE g.thread_id = u.thread_id AND g.group_call_era = u.group_call_era
@@ -47,7 +62,8 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
               SELECT m.thread_id, COUNT(CASE WHEN m.edit_of_ts IS NULL THEN m.id END) AS cnt,
                      MAX(CASE WHEN m.edit_of_ts IS NULL THEN m.server_ts END) AS last_msg_ts
               FROM messages m
-              WHERE (m.group_call_era IS NULL OR NOT EXISTS (
+              WHERE NOT (m.event <=> 'profile_key')
+                AND (m.group_call_era IS NULL OR NOT EXISTS (
                        SELECT 1 FROM messages g
                         WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
                           AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
@@ -92,10 +108,12 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
         let deleted: Option<bool> = r.try_get("last_deleted")?;
         let last_id: Option<i64> = r.try_get("last_id")?;
         let mut last = LastMessage::from_row(&r, deleted.unwrap_or(false))?;
-        if let Some(l) = last.as_mut().filter(|l| l.text.is_none() && !l.deleted)
-            && r.try_get::<Option<String>, _>("last_call")?.is_some()
-        {
-            l.text = Some(GROUP_CALL.to_owned());
+        if let Some(l) = last.as_mut().filter(|l| l.text.is_none() && !l.deleted) {
+            if let Some(event) = r.try_get::<Option<String>, _>("last_event")? {
+                l.text = pin_text(&event, None);
+            } else if r.try_get::<Option<String>, _>("last_call")?.is_some() {
+                l.text = Some(GROUP_CALL.to_owned());
+            }
         }
         if let (Some(row), Some(text)) = (last_id, r.try_get::<Option<String>, _>("last_text")?) {
             bodies.insert(row, text);
@@ -143,12 +161,17 @@ pub(super) async fn page(
                  m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
                  m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
                  COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era
+                 m.group_call_era AS group_call_era,
+                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
           FROM messages m
           LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
           LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
+          LEFT JOIN messages p
+                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
+                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
           WHERE m.thread_id = ?
             AND m.edit_of_ts IS NULL
+            AND NOT (m.event <=> 'profile_key')
             AND (m.group_call_era IS NULL OR NOT EXISTS (
                      SELECT 1 FROM messages g
                       WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
@@ -164,12 +187,17 @@ pub(super) async fn page(
                  m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
                  m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
                  COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era
+                 m.group_call_era AS group_call_era,
+                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
           FROM messages m
           LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
           LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
+          LEFT JOIN messages p
+                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
+                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
           WHERE m.thread_id = ?
             AND m.edit_of_ts IS NULL
+            AND NOT (m.event <=> 'profile_key')
             AND (m.group_call_era IS NULL OR NOT EXISTS (
                      SELECT 1 FROM messages g
                       WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
@@ -185,12 +213,17 @@ pub(super) async fn page(
                  m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
                  m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
                  COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era
+                 m.group_call_era AS group_call_era,
+                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
           FROM messages m
           LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
           LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
+          LEFT JOIN messages p
+                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
+                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
           WHERE m.thread_id = ?
             AND m.edit_of_ts IS NULL
+            AND NOT (m.event <=> 'profile_key')
             AND (m.group_call_era IS NULL OR NOT EXISTS (
                      SELECT 1 FROM messages g
                       WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
@@ -227,26 +260,28 @@ pub(super) async fn page(
         keys.push((ts, id));
         let body: Option<String> = r.try_get("body")?;
         let call = r.try_get::<Option<String>, _>("group_call_era")?.is_some() && body.is_none();
+        let act = match r.try_get::<Option<String>, _>("event")?.as_deref() {
+            Some(event) => pin_text(event, r.try_get("pinned_body")?),
+            None if call => Some(GROUP_CALL.to_owned()),
+            None => None,
+        };
+        let kind = if act.is_some() {
+            MessageKind::Action
+        } else {
+            MessageKind::Message
+        };
         msgs.push(Message {
             deleted: r.try_get("deleted")?,
             edited: r.try_get("edited")?,
             sent_here: r.try_get("sent_here")?,
-            kind: if call {
-                MessageKind::Action
-            } else {
-                MessageKind::Message
-            },
+            kind,
             ..Message::bare(
                 id,
                 ts,
                 r.try_get("sender")?,
                 r.try_get("sender_key")?,
                 r.try_get("is_outgoing")?,
-                if call {
-                    Some(GROUP_CALL.to_owned())
-                } else {
-                    body
-                },
+                act.or(body),
             )
         });
     }

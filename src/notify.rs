@@ -337,6 +337,7 @@ async fn signal(
            LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
           WHERE m.id > ? AND m.id <= ? AND m.is_outgoing = 0 AND m.deleted = 0
             AND m.edit_of_ts IS NULL AND m.group_call_era IS NULL
+            AND m.event IS NULL
             AND m.server_ts > (UNIX_TIMESTAMP() - 86400) * 1000
           ORDER BY m.id",
     )

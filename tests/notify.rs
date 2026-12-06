@@ -263,6 +263,14 @@ async fn other_sources_are_off_until_switched_on() {
     .execute(&pool)
     .await
     .unwrap();
+    // Her app handing over her profile key: nothing the chat shows, so nothing to tell.
+    sqlx::query(AssertSqlSafe(format!(
+        "INSERT INTO messages (thread_id, sender_uuid, server_ts, body, is_outgoing, deleted, edited, event) VALUES
+         ('dm:ann', 'ann', {now_ms} - 5, NULL, 0, 0, 0, 'profile_key')"
+    )))
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query(
         "INSERT INTO signal_mentions (message_id, start_utf16, length_utf16, uuid)
          SELECT id, 4, 1, 'me' FROM messages WHERE body = 'for \u{fffc}'",

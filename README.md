@@ -229,6 +229,9 @@ holding the account and is withdrawn if it never took it.
 - Signal 1:1 calls are absent: signal-cli parses no call-log sync, and a call's
   own signalling reaches this linked device only rarely. A group call shows once,
   as "started a group call", with no duration.
+- A Signal pin or unpin shows as something its sender did, naming the pinned
+  message; how long a pin was set to last is kept in the frame only. A
+  profile-key update, which Signal's own apps never show, is kept and not shown.
 - signal-cli writes most sync messages from the phone as `{}`: only sent
   messages, reads, blocks and contact or group syncs come through. Views,
   view-once opens and message-request answers are parsed inside signal-cli but

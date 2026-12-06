@@ -55,6 +55,7 @@ fn said(thread: &ThreadId, sender: &str, ts: i64, body: &str, outgoing: bool) ->
         mentions: Vec::new(),
         previews: Vec::new(),
         group_call: None,
+        event: None,
     }
 }
 
