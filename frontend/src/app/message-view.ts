@@ -5,6 +5,7 @@
 
 import { formatDate } from '@angular/common';
 
+import { doer } from './list-row';
 import { Attachment, ConversationKind, Delivery, Message, Origin, Reaction } from './models';
 
 /** Where an attachment's bytes come from: each origin has its own route, since
@@ -126,7 +127,7 @@ export function dayGroups(messages: readonly Message[]): DayGroup[] {
 
 /** An event as one sentence about whoever did it. */
 export function eventText(m: Message): string {
-  return `${m.is_outgoing ? 'You' : m.sender} ${m.body ?? ''}`.trim();
+  return `${doer(m.is_outgoing, m.sender)} ${m.body ?? ''}`.trim();
 }
 
 /** The messages that start a run by one sender on one day: where a bubble names

@@ -67,11 +67,16 @@ export function preview(c: Conversation): Preview | null {
   if (last.deleted) return { who, text: 'Message deleted', quiet: true };
   // Something that happened reads as one sentence, its subject in it.
   if (last.event && last.text !== null) {
-    return { who: null, text: `${last.is_outgoing ? 'You' : last.sender} ${last.text}`, quiet: false };
+    return { who: null, text: `${doer(last.is_outgoing, last.sender)} ${last.text}`, quiet: false };
   }
   if (last.text !== null) return { who, text: last.text, quiet: false };
   if (last.media !== null) return { who, text: carried(last.media), quiet: false };
   return { who, text: 'No text', quiet: true };
+}
+
+/** Who did it, as a sentence names them: "You" for the reader. */
+export function doer(isOutgoing: boolean, sender: string): string {
+  return isOutgoing ? 'You' : sender;
 }
 
 /** What an attachment is, by its content type, as Signal's list names it. */
