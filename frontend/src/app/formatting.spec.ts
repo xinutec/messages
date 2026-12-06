@@ -79,6 +79,17 @@ describe('formatted message bodies', () => {
     });
   });
 
+  it('links a bare domain Telegram marked over https, not as a path on this site', () => {
+    const m = withEntities('try example.com or HTTP://x.org', [
+      { kind: 'url', offset: 4, length: 11, url: null },
+      { kind: 'url', offset: 19, length: 12, url: null },
+    ]);
+    expect(segments(m).filter((s) => s.href).map((s) => s.href)).toEqual([
+      'https://example.com',
+      'HTTP://x.org',
+    ]);
+  });
+
   it('keeps a bracket the address opened, drops one the sentence did', () => {
     const m = withEntities('(see https://en.wikipedia.org/wiki/Foo_(bar))', []);
     expect(segments(m).find((s) => s.href)?.href).toBe('https://en.wikipedia.org/wiki/Foo_(bar)');

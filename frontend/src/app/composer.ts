@@ -69,6 +69,10 @@ export class Composer {
     // order, as every client sends a paste; Telegram carries the breaks.
     const lines = w.origin === 'irc' ? text.split('\n').map((l) => l.trim()).filter(Boolean) : [text];
     const asked = lines.length;
+    // The reader may open another conversation before this answers: the send
+    // settles where it was typed, not in whatever box is open then.
+    const key = this.key;
+    let replyTo = this.replyingTo()?.id;
 
     this.sending.set(true);
     this.error.set(null);
@@ -76,26 +80,35 @@ export class Composer {
     let archived = true;
     // What a send that went still has to say, such as who it missed.
     let note: string | null = null;
+    let failed: string | null = null;
     try {
       while (lines.length > 0) {
-        const res = await firstValueFrom(this.api.send(w.origin, w.id, lines[0], this.replyingTo()?.id));
+        const res = await firstValueFrom(this.api.send(w.origin, w.id, lines[0], replyTo));
         if (!res.sent) {
-          this.error.set(res.error ?? 'Not sent.');
+          failed = res.error ?? 'Not sent.';
           break;
         }
         lines.shift();
         archived &&= res.archived;
         note = res.note ?? note;
         // The answer went: what follows is a message of its own.
-        this.replyingTo.set(null);
+        replyTo = undefined;
+        if (this.key === key) this.replyingTo.set(null);
       }
     } catch {
-      this.error.set('Could not reach the server.');
+      failed = 'Could not reach the server.';
     } finally {
       this.sending.set(false);
     }
     // What went leaves the box; what was refused stays, to try again.
-    this.draft.set(lines.join('\n'));
+    const left = lines.join('\n');
+    if (this.key !== key) {
+      if (key != null && left) this.drafts.set(key, left);
+      else if (key != null) this.drafts.delete(key);
+      return;
+    }
+    this.draft.set(left);
+    this.error.set(failed);
     if (lines.length === asked) return;
     if (!archived) {
       note ??= w.origin === 'irc' ? 'Sent. It will appear here after the next import.' : 'Sent, but not archived yet.';

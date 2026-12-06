@@ -56,8 +56,9 @@ function span(e: Entity, body: string): { kind: string; start: number; stop: num
 function hrefOf(e: Entity, body: string): string | null {
   const text = body.slice(e.offset, e.offset + e.length);
   if (e.kind === 'textUrl') return e.url;
-  // `www.` alone is an address too; over https, as a browser would try.
-  if (e.kind === 'url') return text.startsWith('www.') ? `https://${text}` : text;
+  // An address without a scheme, `www.` or a bare domain Telegram marked, goes
+  // over https, as a browser would try: as it stands it would be a path here.
+  if (e.kind === 'url') return /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
   if (e.kind === 'email') return `mailto:${text}`;
   return null;
 }

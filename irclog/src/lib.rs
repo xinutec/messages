@@ -63,7 +63,9 @@ impl std::fmt::Display for Date {
     }
 }
 
-/// When a line was logged, to the minute irssi recorded.
+/// When a line was logged, to the minute irssi recorded, on irssi's clock.
+/// Every reader takes it as UTC, which holds because the log host runs in UTC:
+/// a host in another zone would shift every line by its offset.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Timestamp {
     pub date: Date,

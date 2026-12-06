@@ -133,7 +133,7 @@ fn collect_logs(root: &Path) -> Result<Vec<String>> {
 async fn main() -> Result<()> {
     let args = Args::parse();
     let db = if args.apply {
-        Some(Db::connect(&signal_archiver::db::url_from_env()?).await?)
+        Some(Db::connect_with(signal_archiver::db::options_from_env()?).await?)
     } else {
         None
     };

@@ -553,3 +553,38 @@ async fn the_backfill_reads_pins_and_profile_key_updates_from_the_kept_frames() 
     );
     assert_eq!(event_of(&pool, &me, ts + 3).await, (None, None, None));
 }
+
+/// A message and its parts land together or not at all: a re-delivered frame
+/// is a duplicate and adds no parts, so a message stored without them would
+/// stay without them.
+#[tokio::test]
+async fn a_message_is_never_stored_without_its_parts() {
+    let Some((db, pool)) = connect().await else {
+        return;
+    };
+    let (me, ts) = ids(40);
+    let frame = sent(
+        &me,
+        ts,
+        json!({"message": "with a file",
+               "attachments": [{"id": "a", "contentType": "x".repeat(300), "size": 1}]}),
+    );
+    let Action::Message(m) = parse_frame(&frame).action else {
+        panic!("a message");
+    };
+    let stored = signal_archiver::db::StoredFiles {
+        previews: vec![],
+        attachments: vec![Some("/attachments/a".into())],
+    };
+    // The attachment row cannot be written: its type is too long.
+    assert!(db.store_message(&m, &stored).await.is_err());
+    let rows: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE sender_uuid = ? AND server_ts = ?")
+            .bind(&me)
+            .bind(ts)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(rows, 0, "the message went in without its attachment");
+    assert!(!db.has_message(&me, ts).await.unwrap());
+}

@@ -1098,6 +1098,13 @@ async fn irc_target_names_the_network_and_flags_the_status_log() {
             .is_none(),
         "a conversation that does not exist is None, not an error"
     );
+    assert!(
+        archive::irc::target(&pool, &format!("{}abc", carol.id))
+            .await
+            .unwrap()
+            .is_none(),
+        "an id with more after the number names no conversation"
+    );
 }
 
 /// The row the send path writes and the row the importer later writes for the
@@ -2590,6 +2597,33 @@ async fn a_scope_admits_only_its_own_origin() {
         );
         assert_eq!(!hits.is_empty(), expect_any, "{origin:?}/{id}");
     }
+}
+
+/// A Telegram id with more after the number names no conversation: MariaDB
+/// would read `4242x` as 4242.
+#[tokio::test]
+async fn a_malformed_telegram_scope_finds_nothing() {
+    let Some(pool) = seeded_pool().await else {
+        return;
+    };
+    let search = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            archive::search(
+                &pool,
+                "hoi",
+                50,
+                archive::SearchScope::Conversation {
+                    origin: Origin::Telegram,
+                    id,
+                },
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert!(!search("4242").await.is_empty());
+    assert!(search("4242x").await.is_empty());
 }
 
 /// A conversation without the term returns nothing, not the global result.
@@ -4087,6 +4121,26 @@ async fn a_google_chat_dm_is_named_by_its_people_and_a_shortcut_is_not_listed() 
         "a group keeps its name"
     );
     assert_eq!(name("gc-short"), None, "a shortcut is no conversation");
+
+    // Search names a hit as the list does, and finds none in the shortcut,
+    // which only repeats a conversation's messages.
+    sqlx::query(
+        "INSERT INTO gchat_messages (group_id, msg_id, sender_name, ts_us, text) VALUES
+         ('gc-two', 'n1', 'Martin Example', 1700000000000000, 'a needle here'),
+         ('gc-short', 'n1', 'Martin Example', 1700000000000000, 'a needle here')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let hits = archive::search(&pool, "needle here", 10, archive::SearchScope::Everywhere)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits.iter()
+            .map(|h| (h.conversation_id.as_str(), h.conversation_name.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![("gc-two", Some("Martin Example, Will Example"))]
+    );
 }
 
 /// Row ids are integers here and text on the wire: the frontend keys on them as

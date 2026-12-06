@@ -71,33 +71,6 @@ pub async fn ensure_schema(pool: &MySqlPool) -> Result<()> {
     .execute(pool)
     .await
     .context("creating transcripts table")?;
-    // Its first shape stored words, and had neither `heard` nor `leases`; this
-    // brings it here.
-    sqlx::query(
-        "ALTER TABLE transcripts ADD COLUMN IF NOT EXISTS heard LONGTEXT NULL,
-           ADD COLUMN IF NOT EXISTS leases INT NOT NULL DEFAULT 0, DROP COLUMN IF EXISTS text",
-    )
-    .execute(pool)
-    .await
-    .context("bringing transcripts up to date")?;
-
-    // An earlier shape wrote "not a picture" and "could not reach it" down, with
-    // a note and the reader that decided; those links are offered again, and
-    // the table brought to the shape above. A no-op once done.
-    sqlx::query(
-        "UPDATE link_images SET state = 'offered', fetched_at = NULL
-          WHERE state NOT IN ('offered', 'ok')",
-    )
-    .execute(pool)
-    .await
-    .context("offering again what an earlier version refused")?;
-    sqlx::query(
-        "ALTER TABLE link_images MODIFY COLUMN state ENUM('offered','ok') NOT NULL,
-           DROP COLUMN IF EXISTS note, DROP COLUMN IF EXISTS decided_by",
-    )
-    .execute(pool)
-    .await
-    .context("bringing link_images.state up to date")?;
 
     // The switches on the settings page that differ from their default.
     sqlx::query(

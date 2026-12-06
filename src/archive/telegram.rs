@@ -70,6 +70,48 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
     Ok(out)
 }
 
+/// One page's query, for `PageDir`: `$later` and `$tie` compare a row with the
+/// cursor, `$order` runs the page. `ORDER BY` takes no bound parameter, so each
+/// direction is its own literal, written once here.
+macro_rules! telegram_page {
+    ($later:literal, $tie:literal, $order:literal) => {
+        concat!(
+            r"SELECT m.id AS id, m.msg_id AS msg_id, m.sent_at AS sent_at,
+                     m.sender_name AS sender, m.is_outgoing AS is_outgoing, CAST(m.sender_id AS CHAR) AS sender_key,
+                     m.text AS body, m.deleted AS deleted, m.edited_at AS edited_at,
+                     m.edit_hidden AS edit_hidden,
+                     COALESCE((SELECT MAX(NOT (e.text <=> m.text)) FROM telegram_message_edits e
+                                WHERE e.conversation_id = m.conversation_id AND e.msg_id = m.msg_id),
+                              NOT (m.media_kind <=> 'geo')
+                              AND NOT EXISTS (SELECT 1 FROM telegram_reaction_authors r
+                                               WHERE r.conversation_id = m.conversation_id
+                                                 AND r.msg_id = m.msg_id
+                                                 AND ABS(r.reacted_at - m.edited_at) <= 2))
+                       AS reworded,
+                     m.reply_to_msg_id AS reply_to_msg_id,
+                     m.reply_to_peer_id AS reply_to_peer_id, m.kind AS kind,
+                     m.grouped_id AS grouped_id,
+                     c.duration_s AS call_duration_s, c.reason AS call_reason,
+                     c.video AS call_video
+              FROM telegram_messages m
+              LEFT JOIN telegram_calls c
+                     ON c.conversation_id = m.conversation_id AND c.msg_id = m.msg_id
+              WHERE m.conversation_id = ?
+                AND (? IS NULL OR m.sent_at ",
+            $later,
+            r" ? OR (m.sent_at = ? AND m.id ",
+            $tie,
+            r" ?))
+              ORDER BY m.sent_at ",
+            $order,
+            r", m.id ",
+            $order,
+            r"
+              LIMIT ?"
+        )
+    };
+}
+
 /// One page of a Telegram conversation. `sent_at` is in seconds, so `id` breaks
 /// ties at every page boundary.
 pub(super) async fn page(
@@ -85,84 +127,9 @@ pub(super) async fn page(
     };
     let (cur_ts, cur_id) = (cursor.map(|(ts, _)| ts), cursor.map(|(_, id)| id));
     let sql = match dir {
-        PageDir::Older => {
-            r"SELECT m.id AS id, m.msg_id AS msg_id, m.sent_at AS sent_at,
-                     m.sender_name AS sender, m.is_outgoing AS is_outgoing, CAST(m.sender_id AS CHAR) AS sender_key,
-                     m.text AS body, m.deleted AS deleted, m.edited_at AS edited_at,
-                     m.edit_hidden AS edit_hidden,
-                     COALESCE((SELECT MAX(NOT (e.text <=> m.text)) FROM telegram_message_edits e
-                                WHERE e.conversation_id = m.conversation_id AND e.msg_id = m.msg_id),
-                              NOT (m.media_kind <=> 'geo')
-                              AND NOT EXISTS (SELECT 1 FROM telegram_reaction_authors r
-                                               WHERE r.conversation_id = m.conversation_id
-                                                 AND r.msg_id = m.msg_id
-                                                 AND ABS(r.reacted_at - m.edited_at) <= 2))
-                       AS reworded,
-                     m.reply_to_msg_id AS reply_to_msg_id,
-                     m.reply_to_peer_id AS reply_to_peer_id, m.kind AS kind,
-                     m.grouped_id AS grouped_id,
-                     c.duration_s AS call_duration_s, c.reason AS call_reason,
-                     c.video AS call_video
-              FROM telegram_messages m
-              LEFT JOIN telegram_calls c
-                     ON c.conversation_id = m.conversation_id AND c.msg_id = m.msg_id
-              WHERE m.conversation_id = ?
-                AND (? IS NULL OR m.sent_at < ? OR (m.sent_at = ? AND m.id < ?))
-              ORDER BY m.sent_at DESC, m.id DESC
-              LIMIT ?"
-        }
-        PageDir::Newer => {
-            r"SELECT m.id AS id, m.msg_id AS msg_id, m.sent_at AS sent_at,
-                     m.sender_name AS sender, m.is_outgoing AS is_outgoing, CAST(m.sender_id AS CHAR) AS sender_key,
-                     m.text AS body, m.deleted AS deleted, m.edited_at AS edited_at,
-                     m.edit_hidden AS edit_hidden,
-                     COALESCE((SELECT MAX(NOT (e.text <=> m.text)) FROM telegram_message_edits e
-                                WHERE e.conversation_id = m.conversation_id AND e.msg_id = m.msg_id),
-                              NOT (m.media_kind <=> 'geo')
-                              AND NOT EXISTS (SELECT 1 FROM telegram_reaction_authors r
-                                               WHERE r.conversation_id = m.conversation_id
-                                                 AND r.msg_id = m.msg_id
-                                                 AND ABS(r.reacted_at - m.edited_at) <= 2))
-                       AS reworded,
-                     m.reply_to_msg_id AS reply_to_msg_id,
-                     m.reply_to_peer_id AS reply_to_peer_id, m.kind AS kind,
-                     m.grouped_id AS grouped_id,
-                     c.duration_s AS call_duration_s, c.reason AS call_reason,
-                     c.video AS call_video
-              FROM telegram_messages m
-              LEFT JOIN telegram_calls c
-                     ON c.conversation_id = m.conversation_id AND c.msg_id = m.msg_id
-              WHERE m.conversation_id = ?
-                AND (? IS NULL OR m.sent_at > ? OR (m.sent_at = ? AND m.id > ?))
-              ORDER BY m.sent_at ASC, m.id ASC
-              LIMIT ?"
-        }
-        PageDir::AtAndNewer => {
-            r"SELECT m.id AS id, m.msg_id AS msg_id, m.sent_at AS sent_at,
-                     m.sender_name AS sender, m.is_outgoing AS is_outgoing, CAST(m.sender_id AS CHAR) AS sender_key,
-                     m.text AS body, m.deleted AS deleted, m.edited_at AS edited_at,
-                     m.edit_hidden AS edit_hidden,
-                     COALESCE((SELECT MAX(NOT (e.text <=> m.text)) FROM telegram_message_edits e
-                                WHERE e.conversation_id = m.conversation_id AND e.msg_id = m.msg_id),
-                              NOT (m.media_kind <=> 'geo')
-                              AND NOT EXISTS (SELECT 1 FROM telegram_reaction_authors r
-                                               WHERE r.conversation_id = m.conversation_id
-                                                 AND r.msg_id = m.msg_id
-                                                 AND ABS(r.reacted_at - m.edited_at) <= 2))
-                       AS reworded,
-                     m.reply_to_msg_id AS reply_to_msg_id,
-                     m.reply_to_peer_id AS reply_to_peer_id, m.kind AS kind,
-                     m.grouped_id AS grouped_id,
-                     c.duration_s AS call_duration_s, c.reason AS call_reason,
-                     c.video AS call_video
-              FROM telegram_messages m
-              LEFT JOIN telegram_calls c
-                     ON c.conversation_id = m.conversation_id AND c.msg_id = m.msg_id
-              WHERE m.conversation_id = ?
-                AND (? IS NULL OR m.sent_at > ? OR (m.sent_at = ? AND m.id >= ?))
-              ORDER BY m.sent_at ASC, m.id ASC
-              LIMIT ?"
-        }
+        PageDir::Older => telegram_page!("<", "<", "DESC"),
+        PageDir::Newer => telegram_page!(">", ">", "ASC"),
+        PageDir::AtAndNewer => telegram_page!(">", ">=", "ASC"),
     };
     let rows = sqlx::query(sql)
         .bind(conversation_id)
@@ -682,9 +649,11 @@ pub(super) async fn search(
           ORDER BY m.sent_at DESC LIMIT ?"
     };
     let mut q = sqlx::query(sql).bind(like);
-    // Bound as a string against a BIGINT: a malformed id matches nothing
-    // rather than failing.
+    // A non-numeric id matches nothing: MariaDB would read `4242x` as 4242.
     if let Some(id) = id {
+        let Ok(id) = id.parse::<i64>() else {
+            return Ok(hits);
+        };
         q = q.bind(id);
     }
     let rows = q.bind(limit).fetch_all(pool).await?;

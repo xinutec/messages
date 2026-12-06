@@ -295,6 +295,42 @@ async fn other_sources_are_off_until_switched_on() {
     );
 }
 
+/// A Google Chat DM is told under the name the list gives it, its people, not
+/// the sync's "DM with" label.
+#[tokio::test]
+async fn a_google_chat_dm_is_told_by_its_people() {
+    let Some(pool) = pool().await else { return };
+    let _turn = TURN.lock().await;
+    settle(&pool).await;
+    let start = notify::since(&pool, None).await.unwrap().cursor;
+    sqlx::query(
+        "INSERT INTO gchat_conversations (group_id, name, is_dm)
+         VALUES ('gc-told', 'DM with Gus Example', 1)",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO gchat_messages (group_id, msg_id, sender_name, is_self, ts_us, text)
+         VALUES ('gc-told', 'm1', 'Gus Example', 0, UNIX_TIMESTAMP() * 1000000, 'hi')",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    settle(&pool).await;
+    set(&pool, Origin::Gchat, NotifyKind::Direct, true).await;
+    let (got, _) = told(&pool, &start).await;
+    set(&pool, Origin::Gchat, NotifyKind::Direct, false).await;
+    assert_eq!(
+        got,
+        vec![(
+            "Gus Example".to_owned(),
+            "Gus Example".to_owned(),
+            NotifyKind::Direct
+        )]
+    );
+}
+
 #[tokio::test]
 async fn a_switch_that_does_not_exist_is_refused() {
     let Some(pool) = pool().await else { return };

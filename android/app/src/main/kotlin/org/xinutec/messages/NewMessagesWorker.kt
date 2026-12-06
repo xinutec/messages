@@ -130,7 +130,18 @@ class NewMessagesWorker(
         manager().createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "New messages", NotificationManager.IMPORTANCE_DEFAULT),
         )
-        for (s in shown) {
+        val onShow = manager().activeNotifications.associateBy { it.id }
+        for (fresh in shown) {
+            // Still in the shade, so not seen: its lines stay above the new ones.
+            val s =
+                onShow[fresh.key.hashCode()]?.notification?.let { n ->
+                    val lines =
+                        n.extras
+                            .getCharSequenceArray(android.app.Notification.EXTRA_TEXT_LINES)
+                            ?.map(CharSequence::toString)
+                            .orEmpty()
+                    fresh.after(lines, n.number.coerceAtLeast(lines.size))
+                } ?: fresh
             val style = NotificationCompat.InboxStyle()
             s.lines.takeLast(MAX_LINES).forEach { style.addLine(it) }
             val notification =
@@ -142,7 +153,7 @@ class NewMessagesWorker(
                     .setContentTitle(s.title)
                     .setContentText(s.lines.last())
                     .setStyle(style)
-                    .setNumber(s.lines.size)
+                    .setNumber(s.count)
                     .setCategory(NotificationCompat.CATEGORY_MESSAGE)
                     .setGroup(GROUP)
                     .setAutoCancel(true)

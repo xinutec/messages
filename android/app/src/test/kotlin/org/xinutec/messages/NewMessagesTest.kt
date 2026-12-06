@@ -32,6 +32,15 @@ class NewMessagesTest {
     }
 
     @Test
+    fun `a notification still on show keeps its lines, and the new ones follow`() {
+        val alice = NewMessages.parse(answer).byConversation()[0]
+        val merged = alice.after(listOf("earlier", "still unread"), count = 9)
+        assertEquals(listOf("earlier", "still unread", "are you around?", "hello?"), merged.lines)
+        assertEquals(11, merged.count)
+        assertEquals(2, alice.count)
+    }
+
+    @Test
     fun `a notification opens its conversation, the id encoded`() {
         val shown = NewMessages.parse(answer).byConversation()
         assertEquals("conversation/irc/12", shown[0].path)

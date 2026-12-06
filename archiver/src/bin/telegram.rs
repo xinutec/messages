@@ -71,6 +71,10 @@ const PAGE_PAUSE: Duration = Duration::from_millis(400);
 /// A pause between backfill sweeps once every conversation is complete.
 const IDLE_SWEEP: Duration = Duration::from_secs(3600);
 
+/// A pause before sweeping again after a conversation's walk failed, so one
+/// that always fails is not retried in a tight loop.
+const FAILED_SWEEP: Duration = Duration::from_secs(600);
+
 /// How often the feed looks for media a reader asked for. A poll, because the
 /// pod holding the Telegram session accepts no connections.
 const REQUEST_POLL: Duration = Duration::from_secs(3);
@@ -146,7 +150,7 @@ async fn main() -> Result<()> {
         .init();
 
     let cfg = cfg()?;
-    let db = Db::connect(&signal_archiver::db::url_from_env()?)
+    let db = Db::connect_with(signal_archiver::db::options_from_env()?)
         .await
         .context("connecting to MariaDB")?;
     let session = Arc::new(DbSession::load(db.pool()).await?);
@@ -1177,12 +1181,21 @@ async fn backfill(client: &Client, db: &Db, cfg: &Cfg, self_id: i64) -> Result<(
             tokio::time::sleep(IDLE_SWEEP).await;
             continue;
         }
+        // One conversation's history failing must not end the feed, whose live
+        // stream shares the process: it waits for the next sweep.
+        let mut failed = false;
         for (id, peer_ref) in pending {
             let from = db
                 .telegram_backfill_state(id)
                 .await?
                 .and_then(|state| state.oldest_seen);
-            walk(client, db, cfg, self_id, id, peer_ref, from).await?;
+            if let Err(e) = walk(client, db, cfg, self_id, id, peer_ref, from).await {
+                tracing::error!("conversation {id}'s history: {e:#}; trying again next sweep");
+                failed = true;
+            }
+        }
+        if failed {
+            tokio::time::sleep(FAILED_SWEEP).await;
         }
     }
 }

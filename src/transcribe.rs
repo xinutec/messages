@@ -201,7 +201,7 @@ pub async fn texts(
           WHERE origin = ? AND heard IS NOT NULL AND attachment_id IN ({in})",
         ids.len(),
     );
-    let mut q = sqlx::query_as::<_, (String, String)>(AssertSqlSafe(sql)).bind(origin_name(origin));
+    let mut q = sqlx::query_as::<_, (String, String)>(AssertSqlSafe(sql)).bind(origin.as_str());
     for id in ids {
         q = q.bind(id);
     }
@@ -214,21 +214,8 @@ pub async fn texts(
                     out.insert(id, text);
                 }
             }
-            Err(e) => tracing::warn!(
-                "transcript of {origin_name} {id} does not read: {e}",
-                origin_name = origin_name(origin)
-            ),
+            Err(e) => tracing::warn!("transcript of {} {id} does not read: {e}", origin.as_str()),
         }
     }
     Ok(out)
-}
-
-/// An origin as `transcripts.origin` spells it, which is how the API does.
-fn origin_name(origin: Origin) -> &'static str {
-    match origin {
-        Origin::Signal => "signal",
-        Origin::Gchat => "gchat",
-        Origin::Irc => "irc",
-        Origin::Telegram => "telegram",
-    }
 }

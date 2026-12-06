@@ -758,4 +758,12 @@ pub(super) const MIGRATIONS: &[&str] = &[
         ADD COLUMN event_target_author VARCHAR(64) NULL",
     // v67: backfill v66 from `signal_frames`.
     BACKFILL_EVENTS,
+    // v68: the viewer's IRC page order, `sent_at` then `line_no` then `id`
+    // (InnoDB appends the key), read straight off an index rather than sorting
+    // the whole channel.
+    r"ALTER TABLE irc_messages
+        ADD INDEX idx_irc_conv_ts_line (conversation_id, sent_at, line_no)",
+    // v69: v68's index begins as this one did, so it serves every lookup this
+    // one did.
+    r"DROP INDEX idx_irc_conv_ts ON irc_messages",
 ];

@@ -62,6 +62,39 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
     Ok(out)
 }
 
+/// One page's query, for `PageDir`: `$later` and `$tie` compare a row with the
+/// cursor, `$order` runs the page. `ORDER BY` takes no bound parameter, so each
+/// direction is its own literal, written once here.
+macro_rules! irc_page {
+    ($later:literal, $tie:literal, $order:literal) => {
+        concat!(
+            r"SELECT m.id AS id,
+                 TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) AS ts_s,
+                 m.nick AS sender, m.is_self AS is_self, m.text AS body, m.kind AS kind,
+                 m.line_no * 4294967296 + m.id AS tie
+          FROM irc_messages m
+          WHERE m.conversation_id = ?
+            AND m.kind IN ('message', 'action')
+            AND (? IS NULL
+                 OR m.sent_at ",
+            $later,
+            r" '1970-01-01 00:00:00' + INTERVAL ? SECOND
+                 OR (m.sent_at = '1970-01-01 00:00:00' + INTERVAL ? SECOND
+                     AND m.line_no * 4294967296 + m.id ",
+            $tie,
+            r" ?))
+          ORDER BY m.sent_at ",
+            $order,
+            r", m.line_no ",
+            $order,
+            r", m.id ",
+            $order,
+            r"
+          LIMIT ?"
+        )
+    };
+}
+
 /// One page of an IRC conversation. irssi logs only `%H:%M`, so many lines share
 /// a timestamp and their place in the log orders them: `id` is the order rows
 /// were archived, and a line the tail missed is archived by the next import,
@@ -71,6 +104,9 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
 /// `line_no * 2^32 + id`, the log line, then `id` for two networks' lines
 /// merged into one conversation. Exact while `id < 2^32`. Only messages and
 /// actions, the population [`list_conversations`] counts.
+///
+/// The column is compared and sorted bare, and the cursor converted instead,
+/// so the page is read off `idx_irc_conv_ts_line` (archiver migration v68).
 pub(super) async fn page(
     pool: &MySqlPool,
     conversation_id: &str,
@@ -78,53 +114,15 @@ pub(super) async fn page(
     limit: i64,
     dir: PageDir,
 ) -> Result<Fetched> {
+    // A non-numeric id matches nothing, as for any other origin.
+    let Ok(conversation_id) = conversation_id.parse::<i32>() else {
+        return Ok(Fetched::new(Vec::new(), Vec::new(), dir));
+    };
     let (cur_ts, cur_id) = (cursor.map(|(ts, _)| ts), cursor.map(|(_, id)| id));
     let sql = match dir {
-        PageDir::Older => {
-            r"SELECT m.id AS id,
-                 TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) AS ts_s,
-                 m.nick AS sender, m.is_self AS is_self, m.text AS body, m.kind AS kind,
-                 m.line_no * 4294967296 + m.id AS tie
-          FROM irc_messages m
-          WHERE m.conversation_id = ?
-            AND m.kind IN ('message', 'action')
-            AND (? IS NULL
-                 OR TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) < ?
-                 OR (TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) = ?
-                     AND m.line_no * 4294967296 + m.id < ?))
-          ORDER BY ts_s DESC, tie DESC
-          LIMIT ?"
-        }
-        PageDir::Newer => {
-            r"SELECT m.id AS id,
-                 TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) AS ts_s,
-                 m.nick AS sender, m.is_self AS is_self, m.text AS body, m.kind AS kind,
-                 m.line_no * 4294967296 + m.id AS tie
-          FROM irc_messages m
-          WHERE m.conversation_id = ?
-            AND m.kind IN ('message', 'action')
-            AND (? IS NULL
-                 OR TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) > ?
-                 OR (TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) = ?
-                     AND m.line_no * 4294967296 + m.id > ?))
-          ORDER BY ts_s ASC, tie ASC
-          LIMIT ?"
-        }
-        PageDir::AtAndNewer => {
-            r"SELECT m.id AS id,
-                 TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) AS ts_s,
-                 m.nick AS sender, m.is_self AS is_self, m.text AS body, m.kind AS kind,
-                 m.line_no * 4294967296 + m.id AS tie
-          FROM irc_messages m
-          WHERE m.conversation_id = ?
-            AND m.kind IN ('message', 'action')
-            AND (? IS NULL
-                 OR TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) > ?
-                 OR (TIMESTAMPDIFF(SECOND, '1970-01-01 00:00:00', m.sent_at) = ?
-                     AND m.line_no * 4294967296 + m.id >= ?))
-          ORDER BY ts_s ASC, tie ASC
-          LIMIT ?"
-        }
+        PageDir::Older => irc_page!("<", "<", "DESC"),
+        PageDir::Newer => irc_page!(">", ">", "ASC"),
+        PageDir::AtAndNewer => irc_page!(">", ">=", "ASC"),
     };
     let rows = sqlx::query(sql)
         .bind(conversation_id)
@@ -181,6 +179,10 @@ pub struct IrcTarget {
 /// Look up an IRC conversation's network and target. `None` if there is no such
 /// conversation.
 pub async fn target(pool: &MySqlPool, conversation_id: &str) -> Result<Option<IrcTarget>> {
+    // Parsed here: MariaDB would read `5abc` as conversation 5.
+    let Ok(conversation_id) = conversation_id.parse::<i32>() else {
+        return Ok(None);
+    };
     let row: Option<(String, String, bool)> =
         sqlx::query_as("SELECT network, target, is_status FROM irc_conversations WHERE id = ?")
             .bind(conversation_id)
@@ -244,9 +246,13 @@ pub(super) async fn search(
           LEFT JOIN irc_conversations c ON c.id = m.conversation_id
           ORDER BY m.sent_at DESC, m.id DESC"
     };
-    // The scoped literal binds the id first, in the order of its `?`.
+    // The scoped literal binds the id first, in the order of its `?`. A
+    // non-numeric id matches nothing: MariaDB would read `5abc` as 5.
     let mut q = sqlx::query(sql);
     if let Some(id) = id {
+        let Ok(id) = id.parse::<i32>() else {
+            return Ok(hits);
+        };
         q = q.bind(id);
     }
     let rows = q.bind(like).bind(limit).fetch_all(pool).await?;

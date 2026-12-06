@@ -40,15 +40,7 @@ async fn record_contact_name(conn: &mut MySqlConnection, uuid: &str, name: &str)
 
 impl Db {
     pub async fn upsert_conversation(&self, thread: &ThreadId) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO conversations (thread_id, type) VALUES (?, ?)
-             ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP",
-        )
-        .bind(thread.to_string())
-        .bind(thread.kind().as_str())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        upsert_conversation(&mut *self.pool.acquire().await?, thread).await
     }
 
     /// Set a conversation's display name (DM contact name or group title). No-op
@@ -156,32 +148,48 @@ impl Db {
 
     /// Insert a message, returning its row id, or `None` for a duplicate.
     pub async fn insert_message(&self, m: &crate::parse::Message) -> Result<Option<u64>> {
-        let res = sqlx::query(
-            "INSERT IGNORE INTO messages
-                (thread_id, sender_uuid, server_ts, body, quote_target_ts, is_outgoing,
-                 server_received_ts, server_delivered_ts, expires_in_seconds,
-                 quote_author_uuid, quote_text, group_call_era,
-                 event, event_target_ts, event_target_author)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        insert_message(&mut *self.pool.acquire().await?, m).await
+    }
+
+    /// Whether a message from `sender` at `server_ts` is already archived: a
+    /// re-delivered frame, whose attachments need no second download.
+    pub async fn has_message(&self, sender: &str, server_ts: i64) -> Result<bool> {
+        Ok(sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM messages WHERE sender_uuid = ? AND server_ts = ?",
         )
-        .bind(m.thread_id.to_string())
-        .bind(&m.sender)
-        .bind(m.server_ts)
-        .bind(m.body.as_deref())
-        .bind(m.quote_target_ts)
-        .bind(m.is_outgoing)
-        .bind(m.server_received_ts)
-        .bind(m.server_delivered_ts)
-        .bind(m.expires_in_seconds)
-        .bind(m.quote_author.as_deref())
-        .bind(m.quote_text.as_deref())
-        .bind(m.group_call.as_deref())
-        .bind(m.event.as_ref().map(crate::parse::Event::as_str))
-        .bind(m.event.as_ref().and_then(|e| e.target()).map(|(ts, _)| ts))
-        .bind(m.event.as_ref().and_then(|e| e.target()).map(|(_, a)| a))
-        .execute(&self.pool)
-        .await?;
-        Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+        .bind(sender)
+        .bind(server_ts)
+        .fetch_one(&self.pool)
+        .await?
+            > 0)
+    }
+
+    /// A new message and everything it carries, in one transaction: a message is
+    /// never archived without its parts, since a re-delivery is a duplicate and
+    /// adds none. `stored` holds where each preview picture and attachment, in
+    /// the message's order, was written, if it was. `None` for a duplicate.
+    pub async fn store_message(
+        &self,
+        m: &crate::parse::Message,
+        stored: &StoredFiles,
+    ) -> Result<Option<u64>> {
+        let mut tx = self.pool.begin().await?;
+        upsert_conversation(&mut tx, &m.thread_id).await?;
+        let Some(id) = insert_message(&mut tx, m).await? else {
+            return Ok(None);
+        };
+        insert_text_styles(&mut tx, id, &m.styles).await?;
+        insert_mentions(&mut tx, id, &m.mentions).await?;
+        for (position, p) in m.previews.iter().enumerate() {
+            let path = stored.previews.get(position).cloned().flatten();
+            insert_link_preview(&mut tx, id, position, p, path.as_deref()).await?;
+        }
+        for (i, a) in m.attachments.iter().enumerate() {
+            let path = stored.attachments.get(i).cloned().flatten();
+            insert_attachment(&mut tx, id, a, path.as_deref()).await?;
+        }
+        tx.commit().await?;
+        Ok(Some(id))
     }
 
     /// Flag an archived message as deleted-for-everyone (content is kept).
@@ -255,20 +263,7 @@ impl Db {
         message_id: u64,
         styles: &[crate::parse::TextStyle],
     ) -> Result<()> {
-        for st in styles {
-            sqlx::query(
-                "INSERT IGNORE INTO signal_text_styles
-                    (message_id, style, start_utf16, length_utf16)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(message_id)
-            .bind(&st.style)
-            .bind(st.start_utf16)
-            .bind(st.length_utf16)
-            .execute(&self.pool)
-            .await?;
-        }
-        Ok(())
+        insert_text_styles(&mut *self.pool.acquire().await?, message_id, styles).await
     }
 
     /// Record who a message row's body names, and where.
@@ -277,19 +272,7 @@ impl Db {
         message_id: u64,
         mentions: &[crate::parse::Mention],
     ) -> Result<()> {
-        for x in mentions {
-            sqlx::query(
-                "INSERT IGNORE INTO signal_mentions (message_id, start_utf16, length_utf16, uuid)
-                 VALUES (?, ?, ?, ?)",
-            )
-            .bind(message_id)
-            .bind(x.start_utf16)
-            .bind(x.length_utf16)
-            .bind(&x.uuid)
-            .execute(&self.pool)
-            .await?;
-        }
-        Ok(())
+        insert_mentions(&mut *self.pool.acquire().await?, message_id, mentions).await
     }
 
     /// Record one of a message row's link previews; `position` is its place in
@@ -301,24 +284,14 @@ impl Db {
         p: &crate::parse::LinkPreview,
         image_path: Option<&str>,
     ) -> Result<()> {
-        let image = p.image.as_ref();
-        sqlx::query(
-            "INSERT IGNORE INTO signal_link_previews
-                (message_id, position, url, title, description,
-                 image_id, image_content_type, image_path)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        insert_link_preview(
+            &mut *self.pool.acquire().await?,
+            message_id,
+            position,
+            p,
+            image_path,
         )
-        .bind(message_id)
-        .bind(i32::try_from(position)?)
-        .bind(&p.url)
-        .bind(p.title.as_deref())
-        .bind(p.description.as_deref())
-        .bind(image.and_then(|i| i.id.as_deref()))
-        .bind(image.and_then(|i| i.content_type.as_deref()))
-        .bind(image_path)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        .await
     }
 
     /// Previews whose picture is named but not stored: (preview id, attachment id).
@@ -348,18 +321,7 @@ impl Db {
         a: &crate::parse::Attachment,
         stored_path: Option<&str>,
     ) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO attachments (message_id, content_type, file_name, size_bytes, stored_path)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(message_id)
-        .bind(a.content_type.as_deref())
-        .bind(a.file_name.as_deref())
-        .bind(a.size)
-        .bind(stored_path)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        insert_attachment(&mut *self.pool.acquire().await?, message_id, a, stored_path).await
     }
 
     pub async fn insert_reaction(&self, r: &crate::parse::Reaction) -> Result<()> {
@@ -548,6 +510,149 @@ impl Db {
             .await?;
         Ok(())
     }
+}
+
+// The writes a stored message is made of, on the caller's connection, so
+// `Db::store_message` can make them one transaction.
+
+async fn upsert_conversation(conn: &mut MySqlConnection, thread: &ThreadId) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO conversations (thread_id, type) VALUES (?, ?)
+         ON DUPLICATE KEY UPDATE updated_at = CURRENT_TIMESTAMP",
+    )
+    .bind(thread.to_string())
+    .bind(thread.kind().as_str())
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn insert_message(
+    conn: &mut MySqlConnection,
+    m: &crate::parse::Message,
+) -> Result<Option<u64>> {
+    let res = sqlx::query(
+        "INSERT IGNORE INTO messages
+            (thread_id, sender_uuid, server_ts, body, quote_target_ts, is_outgoing,
+             server_received_ts, server_delivered_ts, expires_in_seconds,
+             quote_author_uuid, quote_text, group_call_era,
+             event, event_target_ts, event_target_author)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(m.thread_id.to_string())
+    .bind(&m.sender)
+    .bind(m.server_ts)
+    .bind(m.body.as_deref())
+    .bind(m.quote_target_ts)
+    .bind(m.is_outgoing)
+    .bind(m.server_received_ts)
+    .bind(m.server_delivered_ts)
+    .bind(m.expires_in_seconds)
+    .bind(m.quote_author.as_deref())
+    .bind(m.quote_text.as_deref())
+    .bind(m.group_call.as_deref())
+    .bind(m.event.as_ref().map(crate::parse::Event::as_str))
+    .bind(m.event.as_ref().and_then(|e| e.target()).map(|(ts, _)| ts))
+    .bind(m.event.as_ref().and_then(|e| e.target()).map(|(_, a)| a))
+    .execute(&mut *conn)
+    .await?;
+    Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+}
+
+async fn insert_text_styles(
+    conn: &mut MySqlConnection,
+    message_id: u64,
+    styles: &[crate::parse::TextStyle],
+) -> Result<()> {
+    for st in styles {
+        sqlx::query(
+            "INSERT IGNORE INTO signal_text_styles
+                (message_id, style, start_utf16, length_utf16)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(message_id)
+        .bind(&st.style)
+        .bind(st.start_utf16)
+        .bind(st.length_utf16)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn insert_mentions(
+    conn: &mut MySqlConnection,
+    message_id: u64,
+    mentions: &[crate::parse::Mention],
+) -> Result<()> {
+    for x in mentions {
+        sqlx::query(
+            "INSERT IGNORE INTO signal_mentions (message_id, start_utf16, length_utf16, uuid)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(message_id)
+        .bind(x.start_utf16)
+        .bind(x.length_utf16)
+        .bind(&x.uuid)
+        .execute(&mut *conn)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn insert_link_preview(
+    conn: &mut MySqlConnection,
+    message_id: u64,
+    position: usize,
+    p: &crate::parse::LinkPreview,
+    image_path: Option<&str>,
+) -> Result<()> {
+    let image = p.image.as_ref();
+    sqlx::query(
+        "INSERT IGNORE INTO signal_link_previews
+            (message_id, position, url, title, description,
+             image_id, image_content_type, image_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(message_id)
+    .bind(i32::try_from(position)?)
+    .bind(&p.url)
+    .bind(p.title.as_deref())
+    .bind(p.description.as_deref())
+    .bind(image.and_then(|i| i.id.as_deref()))
+    .bind(image.and_then(|i| i.content_type.as_deref()))
+    .bind(image_path)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+async fn insert_attachment(
+    conn: &mut MySqlConnection,
+    message_id: u64,
+    a: &crate::parse::Attachment,
+    stored_path: Option<&str>,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO attachments (message_id, content_type, file_name, size_bytes, stored_path)
+         VALUES (?, ?, ?, ?, ?)",
+    )
+    .bind(message_id)
+    .bind(a.content_type.as_deref())
+    .bind(a.file_name.as_deref())
+    .bind(a.size)
+    .bind(stored_path)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
+/// Where a message's files were written, in the message's own order; see
+/// [`Db::store_message`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct StoredFiles {
+    pub previews: Vec<Option<String>>,
+    pub attachments: Vec<Option<String>>,
 }
 
 /// An outbox row as `claim_signal_send` reads it: id, thread, text, the quoted

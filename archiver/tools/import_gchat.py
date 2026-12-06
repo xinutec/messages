@@ -118,12 +118,14 @@ class Script:
 
 
 def write(cur, conv_dir, stats):
-    """The import, as one transaction. A message's attachments and reactions
+    """The schema, then the import as one transaction. A message's attachments and reactions
     find its row by (group_id, msg_id), so a duplicate finds the row already
     there."""
-    cur.execute("START TRANSACTION")
+    # The DDL first: MariaDB commits implicitly at each one, so inside the
+    # transaction it would end it, and every write after would commit alone.
     for stmt in DDL:
         cur.execute(stmt)
+    cur.execute("START TRANSACTION")
 
     # What fetch_attachments.py pulled, by the key it wrote.
     stored = {}

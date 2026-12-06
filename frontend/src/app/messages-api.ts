@@ -76,10 +76,10 @@ export class MessagesApi {
     return this.http.get<MessagesPage>(`${conversationUrl(origin, id)}/messages`, { params });
   }
 
-  /** Say something on IRC or Telegram. The recipient comes from the
+  /** Say something on IRC, Telegram or Signal. The recipient comes from the
    *  conversation, server-side. A refusal resolves with `sent: false`; only a
-   *  transport failure errors. */
-  /** `replyTo` is the `Message.id` this answers; Telegram only. */
+   *  transport failure errors. `replyTo` is the `Message.id` this answers;
+   *  Telegram and Signal only, since IRC has no replies. */
   send(origin: Origin, id: string, text: string, replyTo?: string): Observable<SendResult> {
     const body: SendRequest = replyTo == null ? { text } : { text, reply_to: replyTo };
     return this.http.post<SendResult>(`${conversationUrl(origin, id)}/send`, body);

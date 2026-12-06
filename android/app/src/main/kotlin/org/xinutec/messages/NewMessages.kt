@@ -21,7 +21,16 @@ data class Shown(
     val lines: List<String>,
     /** The conversation's page, relative to the app's URL. */
     val path: String,
-)
+    /** Messages it stands for, which can be more than the lines it keeps. */
+    val count: Int = lines.size,
+) {
+    /**
+     * This poll's lines after those of the conversation's notification still on
+     * show, which this one replaces: what was not yet seen stays.
+     */
+    fun after(shownLines: List<String>, count: Int): Shown =
+        copy(lines = shownLines + lines, count = count + this.count)
+}
 
 /** A poll's answer: what arrived, and the cursor to ask with next. */
 data class NewMessages(

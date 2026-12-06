@@ -902,6 +902,26 @@ describe('Thread composer — drafts, lines and what a send does', () => {
     expect(thread.composer.draft()).toBe('');
   });
 
+  it('settles a send in the conversation it was typed in, whichever is open when it answers', async () => {
+    const { thread, ref, fixture } = setup();
+    const api = fakeApiOf();
+    open(ref, fixture, 'telegram', '4242');
+    const answer = new Subject<{ sent: boolean; error: string | null; archived: boolean; note: string | null }>();
+    api.send.mockReturnValueOnce(answer);
+    thread.composer.draft.set('to 4242, on its way');
+    const sending = thread.composer.send();
+    // The reader moves on while Telegram has not answered, and starts typing.
+    open(ref, fixture, 'telegram', '99');
+    thread.composer.draft.set('to 99, half typed');
+    answer.next({ sent: true, error: null, archived: true, note: null });
+    answer.complete();
+    await sending;
+    // The open box is untouched, and what went is not waiting to go again.
+    expect(thread.composer.draft()).toBe('to 99, half typed');
+    open(ref, fixture, 'telegram', '4242');
+    expect(thread.composer.draft()).toBe('');
+  });
+
   it('sends a Telegram message whole, line breaks and all', async () => {
     const { thread, ref, fixture } = setup();
     const api = fakeApiOf();

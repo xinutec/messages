@@ -144,6 +144,48 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
     Ok(out)
 }
 
+/// One page's query, for `PageDir`: `$later` and `$tie` compare a row with the
+/// cursor, `$order` runs the page. `ORDER BY` takes no bound parameter, so each
+/// direction is its own literal, written once here.
+macro_rules! signal_page {
+    ($later:literal, $tie:literal, $order:literal) => {
+        concat!(
+            r"SELECT m.id AS id, m.server_ts AS ts,
+                 COALESCE(ct.display_name, m.sender_uuid) AS sender, m.sender_uuid AS sender_key,
+                 m.is_outgoing AS is_outgoing, m.body AS body,
+                 m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
+                 m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
+                 COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
+                 m.group_call_era AS group_call_era,
+                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
+          FROM messages m
+          LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
+          LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
+          LEFT JOIN messages p
+                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
+                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
+          WHERE m.thread_id = ?
+            AND m.edit_of_ts IS NULL
+            AND NOT (m.event <=> 'profile_key')
+            AND (m.group_call_era IS NULL OR NOT EXISTS (
+                     SELECT 1 FROM messages g
+                      WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
+                        AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
+            AND (? IS NULL OR m.server_ts ",
+            $later,
+            r" ? OR (m.server_ts = ? AND m.id ",
+            $tie,
+            r" ?))
+          ORDER BY m.server_ts ",
+            $order,
+            r", m.id ",
+            $order,
+            r"
+          LIMIT ?"
+        )
+    };
+}
+
 pub(super) async fn page(
     pool: &MySqlPool,
     thread_id: &str,
@@ -155,84 +197,9 @@ pub(super) async fn page(
     // Tie-broken by id so a page boundary never splits rows sharing a timestamp.
     // The first `?` doubles as the no-cursor guard.
     let sql = match dir {
-        PageDir::Older => {
-            r"SELECT m.id AS id, m.server_ts AS ts,
-                 COALESCE(ct.display_name, m.sender_uuid) AS sender, m.sender_uuid AS sender_key,
-                 m.is_outgoing AS is_outgoing, m.body AS body,
-                 m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
-                 m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
-                 COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era,
-                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
-          FROM messages m
-          LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
-          LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
-          LEFT JOIN messages p
-                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
-                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
-          WHERE m.thread_id = ?
-            AND m.edit_of_ts IS NULL
-            AND NOT (m.event <=> 'profile_key')
-            AND (m.group_call_era IS NULL OR NOT EXISTS (
-                     SELECT 1 FROM messages g
-                      WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
-                        AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
-            AND (? IS NULL OR m.server_ts < ? OR (m.server_ts = ? AND m.id < ?))
-          ORDER BY m.server_ts DESC, m.id DESC
-          LIMIT ?"
-        }
-        PageDir::Newer => {
-            r"SELECT m.id AS id, m.server_ts AS ts,
-                 COALESCE(ct.display_name, m.sender_uuid) AS sender, m.sender_uuid AS sender_key,
-                 m.is_outgoing AS is_outgoing, m.body AS body,
-                 m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
-                 m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
-                 COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era,
-                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
-          FROM messages m
-          LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
-          LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
-          LEFT JOIN messages p
-                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
-                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
-          WHERE m.thread_id = ?
-            AND m.edit_of_ts IS NULL
-            AND NOT (m.event <=> 'profile_key')
-            AND (m.group_call_era IS NULL OR NOT EXISTS (
-                     SELECT 1 FROM messages g
-                      WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
-                        AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
-            AND (? IS NULL OR m.server_ts > ? OR (m.server_ts = ? AND m.id > ?))
-          ORDER BY m.server_ts ASC, m.id ASC
-          LIMIT ?"
-        }
-        PageDir::AtAndNewer => {
-            r"SELECT m.id AS id, m.server_ts AS ts,
-                 COALESCE(ct.display_name, m.sender_uuid) AS sender, m.sender_uuid AS sender_key,
-                 m.is_outgoing AS is_outgoing, m.body AS body,
-                 m.deleted AS deleted, m.edited AS edited, m.sent_here AS sent_here,
-                 m.quote_target_ts AS quote_target_ts, m.quote_text AS quote_text,
-                 COALESCE(qa.display_name, m.quote_author_uuid) AS quote_author,
-                 m.group_call_era AS group_call_era,
-                 CAST(m.event AS CHAR) AS event, p.body AS pinned_body
-          FROM messages m
-          LEFT JOIN contacts ct ON ct.uuid = m.sender_uuid
-          LEFT JOIN contacts qa ON qa.uuid = m.quote_author_uuid
-          LEFT JOIN messages p
-                 ON p.thread_id = m.thread_id AND p.server_ts = m.event_target_ts
-                AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
-          WHERE m.thread_id = ?
-            AND m.edit_of_ts IS NULL
-            AND NOT (m.event <=> 'profile_key')
-            AND (m.group_call_era IS NULL OR NOT EXISTS (
-                     SELECT 1 FROM messages g
-                      WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
-                        AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
-            AND (? IS NULL OR m.server_ts > ? OR (m.server_ts = ? AND m.id >= ?))
-          ORDER BY m.server_ts ASC, m.id ASC
-          LIMIT ?"
-        }
+        PageDir::Older => signal_page!("<", "<", "DESC"),
+        PageDir::Newer => signal_page!(">", ">", "ASC"),
+        PageDir::AtAndNewer => signal_page!(">", ">=", "ASC"),
     };
     let rows = sqlx::query(sql)
         .bind(thread_id)

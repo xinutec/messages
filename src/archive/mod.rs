@@ -46,7 +46,8 @@ impl Origin {
         }
     }
 
-    /// The URL segment [`Origin::parse`] reads.
+    /// The URL segment [`Origin::parse`] reads, and the spelling the app's own
+    /// tables (`transcripts`, `notify_rules`) store.
     pub fn as_str(self) -> &'static str {
         match self {
             Origin::Signal => "signal",
@@ -648,7 +649,7 @@ fn human_duration(secs: i32) -> String {
 }
 
 /// Which way a page runs from its cursor. `ORDER BY` takes no bound parameter,
-/// so each origin has one literal query per direction.
+/// so each origin's page query is a macro, expanded once per direction.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PageDir {
     /// Back in time, strictly before the cursor.

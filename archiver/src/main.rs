@@ -21,7 +21,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
 use signal_archiver::attach;
-use signal_archiver::db::Db;
+use signal_archiver::db::{Db, StoredFiles};
 use signal_archiver::parse::{Action, ThreadId, display_name_of, parse_frame};
 
 /// A window with no frame at all sends a probe ping; `MAX_IDLE_PROBES` silent
@@ -80,7 +80,7 @@ async fn main() -> Result<()> {
         .await
         .with_context(|| format!("creating attachments dir {attach_dir}"))?;
 
-    let db = Db::connect(&signal_archiver::db::url_from_env()?)
+    let db = Db::connect_with(signal_archiver::db::options_from_env()?)
         .await
         .context("connecting to MariaDB")?;
     let ctx = Ctx {
@@ -238,30 +238,27 @@ async fn dispatch(ctx: &Ctx, frame: &Value) -> Result<()> {
             ctx.db.insert_reaction(&r).await?;
         }
         Action::Message(m) => {
-            ctx.db.upsert_conversation(&m.thread_id).await?;
-            // `None` = a duplicate INSERT IGNORE dropped; skip its children.
-            if let Some(msg_id) = ctx.db.insert_message(&m).await? {
-                ctx.db.insert_text_styles(msg_id, &m.styles).await?;
-                ctx.db.insert_mentions(msg_id, &m.mentions).await?;
-                for (position, p) in m.previews.iter().enumerate() {
-                    let stored = match p.image.as_ref().and_then(|i| i.id.as_deref()) {
-                        Some(id) => download_attachment(ctx, id).await,
-                        None => None,
-                    };
-                    ctx.db
-                        .insert_link_preview(msg_id, position, p, stored.as_deref())
-                        .await?;
-                }
-                for att in &m.attachments {
-                    let stored = match &att.id {
-                        Some(id) => download_attachment(ctx, id).await,
-                        None => None,
-                    };
-                    ctx.db
-                        .insert_attachment(msg_id, att, stored.as_deref())
-                        .await?;
-                }
+            // A re-delivered frame is a duplicate: nothing to fetch or write.
+            if ctx.db.has_message(&m.sender, m.server_ts).await? {
+                return Ok(());
             }
+            // Fetched first, so the message and its parts land together.
+            let mut stored = StoredFiles::default();
+            for p in &m.previews {
+                stored
+                    .previews
+                    .push(match p.image.as_ref().and_then(|i| i.id.as_deref()) {
+                        Some(id) => download_attachment(ctx, id).await,
+                        None => None,
+                    });
+            }
+            for att in &m.attachments {
+                stored.attachments.push(match &att.id {
+                    Some(id) => download_attachment(ctx, id).await,
+                    None => None,
+                });
+            }
+            ctx.db.store_message(&m, &stored).await?;
         }
     }
     Ok(())

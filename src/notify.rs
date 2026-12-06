@@ -422,7 +422,9 @@ async fn gchat(pool: &MySqlPool, from: i64, to: i64) -> Result<Vec<Notification>
             Ok(Notification {
                 origin: Origin::Gchat,
                 conversation_id: r.try_get("group_id")?,
-                conversation: r.try_get("name")?,
+                conversation: r
+                    .try_get::<Option<String>, _>("name")?
+                    .map(crate::archive::gchat::people),
                 network: None,
                 kind: NotifyKind::Direct,
                 sender: r.try_get("sender")?,

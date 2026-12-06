@@ -247,7 +247,7 @@ async fn main() -> Result<()> {
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
-    let db = Db::connect(&signal_archiver::db::url_from_env()?).await?;
+    let db = Db::connect_with(signal_archiver::db::options_from_env()?).await?;
 
     // See `poll`: the mounted secret is not readable by this process's user.
     let key = PathBuf::from("/tmp/irc-tail-key");

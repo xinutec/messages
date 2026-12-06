@@ -5,7 +5,7 @@
 //! bound; that fixed shape is what each `AssertSqlSafe` asserts.
 
 use anyhow::{Context, Result};
-use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
+use sqlx::mysql::{MySqlConnectOptions, MySqlPool, MySqlPoolOptions};
 
 mod irc;
 mod migrations;
@@ -17,7 +17,7 @@ pub use migrations::{
     BACKFILL_EVENTS, BACKFILL_GROUP_CALLS, BACKFILL_LINK_PREVIEWS, BACKFILL_MENTIONS,
     BACKFILL_PREVIEW_IMAGES, BACKFILL_QUOTES, BACKFILL_SERVER_TIMES, BACKFILL_TEXT_STYLES,
 };
-pub use signal::{SignalQuote, SignalSend};
+pub use signal::{SignalQuote, SignalSend, StoredFiles};
 pub use telegram::{
     TelegramBackfill, TelegramDeleteScope, TelegramMediaState, TelegramReadDirection, TelegramSend,
     TelegramStored,
@@ -25,16 +25,20 @@ pub use telegram::{
 
 use migrations::MIGRATIONS;
 
-/// The MariaDB DSN, from the `DB_*` environment every binary shares.
-///
-/// The password is not escaped, so one containing `@` or `/` would break the DSN.
-pub fn url_from_env() -> Result<String> {
-    let host = std::env::var("DB_HOST").context("DB_HOST not set")?;
-    let port = std::env::var("DB_PORT").unwrap_or_else(|_| "3306".to_string());
-    let name = std::env::var("DB_NAME").context("DB_NAME not set")?;
-    let user = std::env::var("DB_USER").context("DB_USER not set")?;
-    let pass = std::env::var("DB_PASSWORD").context("DB_PASSWORD not set")?;
-    Ok(format!("mysql://{user}:{pass}@{host}:{port}/{name}"))
+/// The MariaDB connection, from the `DB_*` environment every binary shares.
+/// Built from parts rather than a URL, so a password may hold any character.
+pub fn options_from_env() -> Result<MySqlConnectOptions> {
+    let var = |k: &str| std::env::var(k).with_context(|| format!("{k} not set"));
+    let port = match std::env::var("DB_PORT") {
+        Ok(p) => p.parse().context("DB_PORT must be a port number")?,
+        Err(_) => 3306,
+    };
+    Ok(MySqlConnectOptions::new()
+        .host(&var("DB_HOST")?)
+        .port(port)
+        .database(&var("DB_NAME")?)
+        .username(&var("DB_USER")?)
+        .password(&var("DB_PASSWORD")?))
 }
 
 /// Rows per statement, well inside MySQL's 65,535-placeholder cap.
@@ -46,10 +50,15 @@ pub struct Db {
 }
 
 impl Db {
+    /// By URL, as the tests name their database.
     pub async fn connect(url: &str) -> Result<Self> {
+        Self::connect_with(url.parse()?).await
+    }
+
+    pub async fn connect_with(options: MySqlConnectOptions) -> Result<Self> {
         let pool = MySqlPoolOptions::new()
             .max_connections(5)
-            .connect(url)
+            .connect_with(options)
             .await?;
         let db = Self { pool };
         db.migrate().await?;

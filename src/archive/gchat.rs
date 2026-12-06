@@ -60,11 +60,37 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
 
 /// A direct chat by its people: the sync names it "DM with A / B", which the
 /// importer reads to tell it from a group.
-fn people(name: String) -> String {
+pub(crate) fn people(name: String) -> String {
     match name.strip_prefix("DM with ") {
         Some(names) => names.replace(" / ", ", "),
         None => name,
     }
+}
+
+/// One page's query, for `PageDir`: `$later` and `$tie` compare a row with the
+/// cursor, `$order` runs the page. `ORDER BY` takes no bound parameter, so each
+/// direction is its own literal, written once here.
+macro_rules! gchat_page {
+    ($later:literal, $tie:literal, $order:literal) => {
+        concat!(
+            r"SELECT m.id AS id, m.ts_us AS ts_us, m.sender_name AS sender, m.sender_id AS sender_key,
+                 m.is_self AS is_self, m.text AS body,
+                 m.reply_to_msg_id AS reply_to_msg_id, m.group_id AS group_id
+          FROM gchat_messages m
+          WHERE m.group_id = ?
+            AND (? IS NULL OR m.ts_us ",
+            $later,
+            r" ? OR (m.ts_us = ? AND m.id ",
+            $tie,
+            r" ?))
+          ORDER BY m.ts_us ",
+            $order,
+            r", m.id ",
+            $order,
+            r"
+          LIMIT ?"
+        )
+    };
 }
 
 pub(super) async fn page(
@@ -78,36 +104,9 @@ pub(super) async fn page(
     // correctly.
     let (cur_ts, cur_id) = (cursor.map(|(ts, _)| ts), cursor.map(|(_, id)| id));
     let sql = match dir {
-        PageDir::Older => {
-            r"SELECT m.id AS id, m.ts_us AS ts_us, m.sender_name AS sender, m.sender_id AS sender_key,
-                 m.is_self AS is_self, m.text AS body,
-                 m.reply_to_msg_id AS reply_to_msg_id, m.group_id AS group_id
-          FROM gchat_messages m
-          WHERE m.group_id = ?
-            AND (? IS NULL OR m.ts_us < ? OR (m.ts_us = ? AND m.id < ?))
-          ORDER BY m.ts_us DESC, m.id DESC
-          LIMIT ?"
-        }
-        PageDir::Newer => {
-            r"SELECT m.id AS id, m.ts_us AS ts_us, m.sender_name AS sender, m.sender_id AS sender_key,
-                 m.is_self AS is_self, m.text AS body,
-                 m.reply_to_msg_id AS reply_to_msg_id, m.group_id AS group_id
-          FROM gchat_messages m
-          WHERE m.group_id = ?
-            AND (? IS NULL OR m.ts_us > ? OR (m.ts_us = ? AND m.id > ?))
-          ORDER BY m.ts_us ASC, m.id ASC
-          LIMIT ?"
-        }
-        PageDir::AtAndNewer => {
-            r"SELECT m.id AS id, m.ts_us AS ts_us, m.sender_name AS sender, m.sender_id AS sender_key,
-                 m.is_self AS is_self, m.text AS body,
-                 m.reply_to_msg_id AS reply_to_msg_id, m.group_id AS group_id
-          FROM gchat_messages m
-          WHERE m.group_id = ?
-            AND (? IS NULL OR m.ts_us > ? OR (m.ts_us = ? AND m.id >= ?))
-          ORDER BY m.ts_us ASC, m.id ASC
-          LIMIT ?"
-        }
+        PageDir::Older => gchat_page!("<", "<", "DESC"),
+        PageDir::Newer => gchat_page!(">", ">", "ASC"),
+        PageDir::AtAndNewer => gchat_page!(">", ">=", "ASC"),
     };
     let rows = sqlx::query(sql)
         .bind(group_id)
@@ -309,12 +308,14 @@ pub(super) async fn search(
     limit: i64,
 ) -> Result<Vec<SearchHit>> {
     let mut hits = Vec::new();
+    // A shortcut, such as Mentions, only repeats messages a conversation holds.
     let sql = if id.is_some() {
         r"SELECT m.id AS id, m.group_id AS cid, g.name AS cname, m.ts_us AS ts_us,
                  m.sender_name AS sender, m.text AS body
           FROM gchat_messages m
           LEFT JOIN gchat_conversations g ON g.group_id = m.group_id
           WHERE m.text LIKE ? AND m.group_id = ?
+            AND (g.name IS NULL OR g.name NOT LIKE 'Shortcut-%')
           ORDER BY m.ts_us DESC LIMIT ?"
     } else {
         r"SELECT m.id AS id, m.group_id AS cid, g.name AS cname, m.ts_us AS ts_us,
@@ -322,6 +323,7 @@ pub(super) async fn search(
           FROM gchat_messages m
           LEFT JOIN gchat_conversations g ON g.group_id = m.group_id
           WHERE m.text LIKE ?
+            AND (g.name IS NULL OR g.name NOT LIKE 'Shortcut-%')
           ORDER BY m.ts_us DESC LIMIT ?"
     };
     let mut q = sqlx::query(sql).bind(like);
@@ -335,7 +337,7 @@ pub(super) async fn search(
         hits.push(SearchHit {
             origin: Origin::Gchat,
             conversation_id: r.try_get("cid")?,
-            conversation_name: r.try_get("cname")?,
+            conversation_name: r.try_get::<Option<String>, _>("cname")?.map(people),
             ts: us_to_ms(ts_us),
             sender: r
                 .try_get::<Option<String>, _>("sender")?
