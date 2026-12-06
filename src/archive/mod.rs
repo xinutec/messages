@@ -84,19 +84,24 @@ impl ConversationKind {
 }
 
 // ts-rs copies doc comments into `generated/`, so they carry no intra-doc links.
-/// Whether a line was said or done.
+/// Whether a line was said, done, or happened.
 ///
-/// Two of `irc_messages.kind`'s four values: joins, parts and notices are not
-/// conversation. Telegram service events are `action`; Signal and Google Chat are
-/// always `message`.
+/// `message` and `action` are two of `irc_messages.kind`'s four values: joins,
+/// parts and notices are not conversation. `event` is something that happened in
+/// the conversation rather than something said in it: a Signal pin or group call,
+/// a Telegram call or service notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(export))]
 pub enum MessageKind {
     Message,
-    /// Someone did something, phrased in the third person about the sender.
+    /// Someone said they did something, phrased in the third person about the
+    /// sender: IRC's `/me`.
     Action,
+    /// Something the sender did in the conversation, as a verb phrase about
+    /// them: drawn apart from the speech, not as a message.
+    Event,
 }
 
 impl MessageKind {
@@ -250,6 +255,8 @@ pub struct LastMessage {
     /// The content type of its first attachment, so a message of only a picture
     /// can say so; `None` when it carried none or was deleted.
     pub media: Option<String>,
+    /// An event, not speech: `text` is a verb phrase about the sender.
+    pub event: bool,
 }
 
 impl LastMessage {
@@ -272,6 +279,7 @@ impl LastMessage {
                 excerpt(text.as_deref())
             },
             media: if deleted { None } else { media },
+            event: false,
         }))
     }
 }
@@ -468,7 +476,8 @@ pub struct Message {
     /// channel post.
     pub sender_key: String,
     pub is_outgoing: bool,
-    /// Said or done. `action` only on IRC and for Telegram service events.
+    /// Said, done or happened. `action` only on IRC; `event` for Signal pins and
+    /// group calls, and Telegram calls and service notices.
     pub kind: MessageKind,
     pub body: Option<String>,
     pub deleted: bool,

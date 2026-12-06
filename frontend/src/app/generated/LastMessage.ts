@@ -12,4 +12,8 @@ text: string | null,
  * The content type of its first attachment, so a message of only a picture
  * can say so; `None` when it carried none or was deleted.
  */
-media: string | null, };
+media: string | null, 
+/**
+ * An event, not speech: `text` is a verb phrase about the sender.
+ */
+event: boolean, };

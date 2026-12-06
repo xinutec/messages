@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { attachmentUrl, deliveryLabel, hostOf, isEmpty, isPlain, mib, reactors } from './message-view';
+import { attachmentUrl, deliveryLabel, hostOf, isEmpty, isPlain, mib, reactors, runStarts } from './message-view';
 import { Attachment, Delivery } from './models';
 import { testMessage } from './test-message';
 
@@ -50,5 +50,11 @@ describe('how a message is shown', () => {
     expect(isEmpty(testMessage({ body: null, attachments: [file] }))).toBe(false);
     expect(isEmpty(testMessage({ body: null, deleted: true }))).toBe(false);
     expect(isEmpty(testMessage({ body: null, previews: [{ url: 'https://a.example', title: null, description: null, image: null }] }))).toBe(false);
+  });
+
+  it('names the sender again after an event, which breaks their run', () => {
+    const said = (id: string, ts: number) => testMessage({ id, ts, sender: 'Alice' });
+    const happened = testMessage({ id: 'e', ts: 150, sender: 'Alice', kind: 'event', body: 'started a group call' });
+    expect([...runStarts([said('1', 100), happened, said('2', 200)])]).toEqual(['1', 'e', '2']);
   });
 });

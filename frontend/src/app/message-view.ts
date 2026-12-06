@@ -115,14 +115,21 @@ export function dayGroups(messages: readonly Message[]): DayGroup[] {
   return groups;
 }
 
+/** An event as one sentence about whoever did it. */
+export function eventText(m: Message): string {
+  return `${m.is_outgoing ? 'You' : m.sender} ${m.body ?? ''}`.trim();
+}
+
 /** The messages that start a run by one sender on one day: where a bubble names
- *  who speaks, and where the gap between bubbles widens. */
+ *  who speaks, and where the gap between bubbles widens. An event stands apart,
+ *  so the bubble after it names its sender again. */
 export function runStarts(messages: readonly Message[]): ReadonlySet<string> {
   const starts = new Set<string>();
   let prev: Message | undefined;
   for (const m of messages) {
     const sameDay = prev && new Date(prev.ts).toDateString() === new Date(m.ts).toDateString();
-    if (!sameDay || prev?.sender !== m.sender || prev.is_outgoing !== m.is_outgoing) starts.add(m.id);
+    const apart = m.kind === 'event' || prev?.kind === 'event';
+    if (!sameDay || apart || prev?.sender !== m.sender || prev.is_outgoing !== m.is_outgoing) starts.add(m.id);
     prev = m;
   }
   return starts;

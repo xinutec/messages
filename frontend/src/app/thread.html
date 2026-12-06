@@ -104,8 +104,16 @@
           <div class="day"><span>{{ g.ts | date: 'fullDate' }}</span></div>
           @for (run of g.runs; track run[0].id) {
             <!-- An album is one set: its members share a grid and one meta line. -->
-            <div class="run" [class.album]="run.length > 1" [class.out]="run[0].is_outgoing">
+            <div class="run" [class.album]="run.length > 1" [class.out]="run[0].is_outgoing" [class.event]="run[0].kind === 'event'">
               @for (m of run; track m.id) {
+                @if (m.kind === 'event') {
+                  <!-- Something that happened rather than something said: a line of its own
+                       across the thread, as Signal draws a pin or a call. Still a `.msg`, so
+                       landing, picking and the window's measures find it. -->
+                  <div class="msg event" [class.landed]="landedId() === m.id" [class.picked]="picking.ids().has(m.id)" [attr.data-id]="m.id" [attr.data-ts]="m.ts">
+                    <span>{{ eventText(m) }}</span>
+                  </div>
+                } @else {
                 <div class="msg" [class.out]="m.is_outgoing" [class.first]="startsRun().has(m.id)" [class.plain]="isPlain(m)" [class.landed]="landedId() === m.id" [class.picked]="picking.ids().has(m.id)" [attr.data-id]="m.id" [attr.data-ts]="m.ts" [style.translate]="swipe.shift(m.id)">
                   <!-- Who speaks, once per run, and only where the bar does not already say. -->
                   @if (!m.is_outgoing && namesSenders() && startsRun().has(m.id)) {
@@ -289,6 +297,7 @@
                     </div>
                   }
                 </div>
+                }
               }
               @if (run.length > 1) {
                 <!-- The caption under the whole set, as Signal sets it: the pictures fill the

@@ -28,6 +28,7 @@ import {
   deliveryLabel,
   deliveryPending,
   hostOf,
+  eventText,
   isEmpty,
   isPlain,
   UNSHOWN,
@@ -266,6 +267,7 @@ export class Thread {
 
   readonly dayGroups = computed(() => dayGroups(this.rendered()));
   readonly startsRun = computed(() => runStarts(this.rendered()));
+  protected readonly eventText = eventText;
   protected readonly isEmpty = isEmpty;
   protected readonly unshown = UNSHOWN;
   protected readonly isPlain = isPlain;

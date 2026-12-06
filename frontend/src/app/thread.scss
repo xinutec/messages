@@ -237,6 +237,26 @@
   }
 }
 
+// Something that happened rather than something said (`kind: event`): a quiet
+// line across the thread, no bubble, as Signal draws a pin or a call.
+.msg.event {
+  max-width: none;
+  margin: 0.6rem 0;
+  padding: 0 1rem;
+  text-align: center;
+  background: none;
+  font: var(--mat-sys-body-small);
+  color: var(--mat-sys-on-surface-variant);
+  // One line, cut short: a pin quotes a message the thread already shows. On
+  // the span, so its own box stays inside the line.
+  > span {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+
 // Phone: full-width pane with roomier bubbles.
 @media (max-width: 767px) {
   .thread {

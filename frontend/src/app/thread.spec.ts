@@ -482,6 +482,28 @@ describe('Thread reply jump', () => {
 });
 
 describe('Thread rendering', () => {
+  it('draws an event as a line of what happened, named, apart from the speech', async () => {
+    const { thread, ref, fixture } = setup();
+    const api = fakeApiOf();
+    api.messages.mockReturnValue(
+      page([
+        { ...msg('m', 100), sender: 'Alice', body: 'shall we?' },
+        { ...msg('c', 200), sender: 'Alice', kind: 'event', body: 'started a group call' },
+        { ...msg('p', 300), sender: 'Me', is_outgoing: true, kind: 'event', body: 'pinned \u201cshall we?\u201d' },
+      ]),
+    );
+    ref.setInput('origin', 'signal');
+    ref.setInput('id', 'group:g');
+    fixture.detectChanges();
+    await settle(thread);
+    fixture.detectChanges();
+    const root = fixture.nativeElement as HTMLElement;
+    const lines = [...root.querySelectorAll('.msg.event')].map((e) => e.textContent?.replace(/\s+/g, ' ').trim());
+    expect(lines).toEqual(['Alice started a group call', 'You pinned \u201cshall we?\u201d']);
+    // No bubble and no star: a bubble's body, sender name and meta line are speech's.
+    expect(root.querySelector('.msg.event .body, .msg.event .who, .msg.event .meta')).toBeNull();
+  });
+
   it('draws an action with its star, which the template supplies', async () => {
     // The body is the words alone; the template supplies the star.
     const { thread, ref, fixture } = setup();
@@ -1698,9 +1720,9 @@ describe('a message with nothing to show', () => {
     expect(body('e')).toBe("a message this archive can't show");
   });
 
-  it('shows a call as what its sender did, not as an empty message', async () => {
-    const body = await render([{ ...msg('c', 1000), kind: 'action', body: 'started a group call' }]);
-    expect(body('c')).toBe('* started a group call');
+  it('does not call an event, which has no words of its own, unshowable', async () => {
+    const body = await render([{ ...msg('c', 1000), kind: 'event', body: 'started a group call' }]);
+    expect(body('c')).toBeUndefined();
   });
 });
 

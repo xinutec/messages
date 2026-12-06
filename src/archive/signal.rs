@@ -114,6 +114,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
             } else if r.try_get::<Option<String>, _>("last_call")?.is_some() {
                 l.text = Some(GROUP_CALL.to_owned());
             }
+            l.event = l.text.is_some();
         }
         if let (Some(row), Some(text)) = (last_id, r.try_get::<Option<String>, _>("last_text")?) {
             bodies.insert(row, text);
@@ -266,7 +267,7 @@ pub(super) async fn page(
             None => None,
         };
         let kind = if act.is_some() {
-            MessageKind::Action
+            MessageKind::Event
         } else {
             MessageKind::Message
         };

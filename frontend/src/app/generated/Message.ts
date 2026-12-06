@@ -22,7 +22,8 @@ ts: number, sender: string,
  */
 sender_key: string, is_outgoing: boolean, 
 /**
- * Said or done. `action` only on IRC and for Telegram service events.
+ * Said, done or happened. `action` only on IRC; `event` for Signal pins and
+ * group calls, and Telegram calls and service notices.
  */
 kind: MessageKind, body: string | null, deleted: boolean, edited: boolean, 
 /**

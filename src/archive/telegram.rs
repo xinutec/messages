@@ -203,9 +203,9 @@ pub(super) async fn page(
         keys.push((sent_at, id));
         msgs.push(Message {
             reply_to: (elsewhere && reply_target.is_some()).then(ReplyTo::not_held),
-            // Service events render as actions.
+            // Calls and service notices happened; nobody said them.
             kind: if is_service {
-                MessageKind::Action
+                MessageKind::Event
             } else {
                 MessageKind::Message
             },

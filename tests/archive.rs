@@ -1845,7 +1845,7 @@ async fn telegram_conversations_keep_their_kind_and_count_only_speech() {
     assert!(tg("-77").last.is_none());
 }
 
-/// A Telegram page: oldest first, service events as actions, and the two
+/// A Telegram page: oldest first, service events as events, and the two
 /// messages sharing a second both present in a stable order.
 #[tokio::test]
 async fn a_telegram_page_is_speech_in_order_including_a_shared_second() {
@@ -1863,6 +1863,15 @@ async fn a_telegram_page_is_speech_in_order_including_a_shared_second() {
             Some("changed the photo"),
             Some("telegram touched this")
         ]
+    );
+    assert_eq!(
+        page.messages.iter().map(|m| m.kind).collect::<Vec<_>>(),
+        [
+            MessageKind::Message,
+            MessageKind::Event,
+            MessageKind::Message
+        ],
+        "a service notice happened; nobody said it"
     );
     assert!(page.has_more);
 
@@ -3909,14 +3918,14 @@ async fn a_signal_group_call_shows_once_as_its_first_update() {
             (
                 32_000,
                 "Me",
-                MessageKind::Action,
+                MessageKind::Event,
                 Some("started a group call")
             ),
             (33_000, "Alice", MessageKind::Message, Some("bye")),
             (
                 35_000,
                 "Alice",
-                MessageKind::Action,
+                MessageKind::Event,
                 Some("started a group call")
             ),
         ]
@@ -3950,8 +3959,8 @@ async fn a_signal_group_call_shows_once_as_its_first_update() {
     assert_eq!(c.last_ts, Some(35_000));
     let last = c.last.as_ref().unwrap();
     assert_eq!(
-        (last.sender.as_str(), last.text.as_deref()),
-        ("Alice", Some("started a group call"))
+        (last.sender.as_str(), last.text.as_deref(), last.event),
+        ("Alice", Some("started a group call"), true)
     );
 }
 
@@ -4019,14 +4028,14 @@ async fn a_signal_pin_reads_as_an_act_and_a_profile_key_update_is_not_shown() {
             ),
             (
                 9_042_000,
-                MessageKind::Action,
+                MessageKind::Event,
                 Some("pinned \u{201c}bring a real stollen\u{201d}")
             ),
             // A pinned message the archive does not hold.
-            (9_043_000, MessageKind::Action, Some("pinned a message")),
+            (9_043_000, MessageKind::Event, Some("pinned a message")),
             (
                 9_045_000,
-                MessageKind::Action,
+                MessageKind::Event,
                 Some("unpinned \u{201c}bring a real stollen\u{201d}")
             ),
         ]
@@ -4036,9 +4045,10 @@ async fn a_signal_pin_reads_as_an_act_and_a_profile_key_update_is_not_shown() {
     let c = convs.iter().find(|c| c.id == thread).unwrap();
     assert_eq!(c.message_count, 4);
     assert_eq!(c.last_ts, Some(9_045_000));
+    let last = c.last.as_ref().unwrap();
     assert_eq!(
-        c.last.as_ref().unwrap().text.as_deref(),
-        Some("unpinned a message")
+        (last.text.as_deref(), last.event),
+        (Some("unpinned a message"), true)
     );
 }
 

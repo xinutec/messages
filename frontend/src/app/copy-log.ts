@@ -74,9 +74,13 @@ export function formatChatLog(messages: readonly Message[], scope?: LogScope): s
       lines.push(marker);
       day = marker;
     }
-    // An action's sender is inside the text.
+    // An action's sender is inside the text; an event is irssi's `-!-`, what happened.
     const prefix =
-      m.kind === 'action' ? `${hhmm(at)}  * ${m.sender} ` : `${hhmm(at)} <${m.sender}> `;
+      m.kind === 'action'
+        ? `${hhmm(at)}  * ${m.sender} `
+        : m.kind === 'event'
+          ? `${hhmm(at)} -!- ${m.sender} `
+          : `${hhmm(at)} <${m.sender}> `;
     for (const line of bodyLines(m)) lines.push(prefix + line);
   }
   // `<`: a stale total smaller than what we hold says nothing.

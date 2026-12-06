@@ -59,6 +59,13 @@ describe('formatChatLog', () => {
     ]);
   });
 
+  it('writes an event as irssi writes what happened', () => {
+    const out = formatChatLog([
+      msg({ ts: at(2026, 8, 13, 14, 35), sender: 'Alice', kind: 'event', body: 'started a group call' }),
+    ]);
+    expect(out.split('\n').slice(1)).toEqual(['14:35 -!- Alice started a group call']);
+  });
+
   it('writes an action irssi\'s way, with the sender inside the text', () => {
     const out = formatChatLog([
       msg({ ts: at(2026, 8, 13, 14, 32), sender: 'user', body: 'hello' }),

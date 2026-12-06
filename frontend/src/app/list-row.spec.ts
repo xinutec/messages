@@ -7,7 +7,7 @@ const conv = (kind: Conversation['kind'], last: LastMessage | null): Conversatio
   origin: 'signal', id: 'x', name: 'X', kind, network: null, message_count: 1, last_ts: 1, last, unread: 0, avatar: null,
 });
 const msg = (over: Partial<LastMessage>): LastMessage => ({
-  sender: 'Alice', is_outgoing: false, deleted: false, text: 'hi', media: null, ...over,
+  sender: 'Alice', is_outgoing: false, deleted: false, text: 'hi', media: null, event: false, ...over,
 });
 
 describe('initials', () => {
@@ -53,6 +53,14 @@ describe('preview', () => {
       who: null, text: 'Message deleted', quiet: true,
     });
     expect(preview(conv('dm', msg({ text: null })))?.text).toBe('No text');
+  });
+  it('tells an event as one sentence about whoever did it', () => {
+    expect(preview(conv('dm', msg({ is_outgoing: true, text: 'unpinned a message', event: true })))).toEqual({
+      who: null, text: 'You unpinned a message', quiet: false,
+    });
+    expect(preview(conv('group', msg({ text: 'started a group call', event: true })))?.text).toBe(
+      'Alice started a group call',
+    );
   });
   it('says what a message without words carried', () => {
     expect(preview(conv('dm', msg({ text: null, media: 'image/jpeg' })))).toEqual({

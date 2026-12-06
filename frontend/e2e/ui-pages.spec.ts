@@ -25,14 +25,14 @@ const ME = { user_id: "test", display_name: "Test User" } satisfies Me;
 
 /** A busy conversation list: every origin, a group, and a long name. */
 const CONVERSATIONS = [
-  { origin: "signal", id: "dm:a", name: "Alice Andersson", kind: "dm", network: null, message_count: 128, last_ts: Date.UTC(2026, 0, 2, 9, 14), last: { sender: "Alice Andersson", is_outgoing: false, deleted: false, text: "From the climbing wall on Saturday, the three of us at the top of the orange route", media: null }, unread: 3, avatar: 2 },
-  { origin: "signal", id: "grp:x", name: "Saturday climbing & bouldering logistics crew", kind: "group", network: null, message_count: 4210, last_ts: Date.UTC(2026, 0, 1, 20, 2), last: { sender: "Dana", is_outgoing: false, deleted: false, text: "Six of us are in.", media: null }, unread: 128, avatar: 1 },
-  { origin: "gchat", id: "gc1", name: "Bob Bytecode", kind: "dm", network: null, message_count: 37, last_ts: Date.UTC(2025, 11, 30, 16, 40), last: { sender: "Me", is_outgoing: true, deleted: false, text: "Sounds good, see you then", media: null }, unread: 0, avatar: null },
-  { origin: "gchat", id: "gc2", name: "Platform on-call", kind: "group", network: null, message_count: 902, last_ts: Date.UTC(2025, 11, 29, 8, 5), last: { sender: "Erin Example", is_outgoing: false, deleted: true, text: null, media: null }, unread: 0, avatar: null },
+  { origin: "signal", id: "dm:a", name: "Alice Andersson", kind: "dm", network: null, message_count: 128, last_ts: Date.UTC(2026, 0, 2, 9, 14), last: { sender: "Alice Andersson", is_outgoing: false, deleted: false, text: "From the climbing wall on Saturday, the three of us at the top of the orange route", media: null, event: false }, unread: 3, avatar: 2 },
+  { origin: "signal", id: "grp:x", name: "Saturday climbing & bouldering logistics crew", kind: "group", network: null, message_count: 4210, last_ts: Date.UTC(2026, 0, 1, 20, 2), last: { sender: "Dana", is_outgoing: false, deleted: false, text: "Six of us are in.", media: null, event: false }, unread: 128, avatar: 1 },
+  { origin: "gchat", id: "gc1", name: "Bob Bytecode", kind: "dm", network: null, message_count: 37, last_ts: Date.UTC(2025, 11, 30, 16, 40), last: { sender: "Me", is_outgoing: true, deleted: false, text: "Sounds good, see you then", media: null, event: false }, unread: 0, avatar: null },
+  { origin: "gchat", id: "gc2", name: "Platform on-call", kind: "group", network: null, message_count: 902, last_ts: Date.UTC(2025, 11, 29, 8, 5), last: { sender: "Erin Example", is_outgoing: false, deleted: true, text: null, media: null, event: false }, unread: 0, avatar: null },
   // IRC, which has a composer.
-  { origin: "irc", id: "7", name: "#a-channel-with-a-long-name", kind: "group", network: "xinutec", message_count: 5104, last_ts: Date.UTC(2026, 0, 2, 11, 30), last: { sender: "s_20", is_outgoing: false, deleted: false, text: "anyone around who knows nix flakes well enough to explain overlays?", media: null }, unread: 0, avatar: null },
+  { origin: "irc", id: "7", name: "#a-channel-with-a-long-name", kind: "group", network: "xinutec", message_count: 5104, last_ts: Date.UTC(2026, 0, 2, 11, 30), last: { sender: "s_20", is_outgoing: false, deleted: false, text: "anyone around who knows nix flakes well enough to explain overlays?", media: null, event: false }, unread: 0, avatar: null },
   // One target on two networks, the widest subtitle.
-  { origin: "irc", id: "8", name: "s_20", kind: "dm", network: "xinutec", message_count: 14446, last_ts: Date.UTC(2026, 0, 2, 10, 15), last: { sender: "s_20", is_outgoing: false, deleted: false, text: null, media: null }, unread: 0, avatar: null },
+  { origin: "irc", id: "8", name: "s_20", kind: "dm", network: "xinutec", message_count: 14446, last_ts: Date.UTC(2026, 0, 2, 10, 15), last: { sender: "s_20", is_outgoing: false, deleted: false, text: null, media: null, event: false }, unread: 0, avatar: null },
   { origin: "irc", id: "9", name: "s_20", kind: "dm", network: "euirc", message_count: 8071, last_ts: Date.UTC(2026, 0, 1, 22, 40), last: null, unread: 0, avatar: null },
 ] satisfies Conversation[];
 
@@ -50,6 +50,9 @@ const THREAD = {
       body: "Morning! Did the referral letter come through yet? The clinic said they'd post it but it's been almost two weeks now.",
       deleted: false, edited: true, reply_to: null, delivery: null, entities: [], album: null, previews: [], reactions: [{ emoji: "👍", count: 3, who: ["Bob Bytecode", "Dana", "Test User"] }, { emoji: "❤️", count: 2, who: [] }, { emoji: "🎉", count: 1, who: ["Dana"] }],
       attachments: [], link_images: [], link_offers: [], edits: [] }),
+    // Something that happened, not said: a line across the thread, no bubble.
+    testMessage({ id: "ev1", ts: Date.UTC(2026, 0, 1, 12, 1), sender: "Test User", is_outgoing: true, kind: "event",
+      body: "pinned \u201cMorning! Did the referral letter come through yet? The clinic said they'd post it but it's been almost two weeks now.\u201d" }),
     // A full-length reply excerpt on an outgoing bubble, the narrowest.
     testMessage({ id: "2", ts: Date.UTC(2026, 0, 1, 12, 4), sender: "Test User", is_outgoing: true,
       body: "Not yet — chasing them this afternoon.", deleted: false, edited: false, reactions: [],
@@ -75,9 +78,9 @@ const THREAD = {
     testMessage({ id: "4", ts: Date.UTC(2026, 0, 1, 12, 11), sender: "Alice Andersson", is_outgoing: false,
       body: "something said and then taken back", deleted: true, edited: false, reactions: [], reply_to: null, delivery: null, entities: [], album: null, previews: [],
       attachments: [{ id: "a2", content_type: "image/jpeg", file_name: null, size: 4096, available: true, fetch: null, transcript: null }], link_images: [], link_offers: [], edits: [] }),
-    // A Telegram service event, rendered as an action.
+    // A Telegram call: something that happened, drawn as a line, not a bubble.
     testMessage({ id: "5", ts: Date.UTC(2026, 0, 1, 12, 20), sender: "Alice Andersson", is_outgoing: false,
-      kind: "action", body: "made a 55-minute video call", deleted: false, edited: false,
+      kind: "event", body: "made a 55-minute video call", deleted: false, edited: false,
       reactions: [], reply_to: null, delivery: null, entities: [], album: null, previews: [],
       attachments: [], link_images: [], link_offers: [], edits: [] }),
     // Named reactors: the names are in a title and must not widen the chip.
