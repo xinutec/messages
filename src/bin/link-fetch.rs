@@ -41,6 +41,9 @@ async fn main() -> Result<()> {
 
     // A user agent, since the other end sees it.
     let client = reqwest::Client::builder()
+        // Each fetch also carries its own whole-request deadline (link_fetch).
+        .connect_timeout(std::time::Duration::from_secs(15))
+        .read_timeout(std::time::Duration::from_secs(120))
         .user_agent("xinutec-messages/1.0 (link preview; one fetch per link, on request)")
         // Three hops, each to a public host: a redirect is a stranger's word
         // too.

@@ -85,7 +85,7 @@ async fn main() -> Result<()> {
         .context("connecting to MariaDB")?;
     let ctx = Ctx {
         db,
-        http: reqwest::Client::new(),
+        http: signal_archiver::http::client().context("building the HTTP client")?,
         http_base,
         number,
         attach_dir,

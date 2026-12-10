@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
         if irc.is_some() { "enabled" } else { "disabled" }
     );
 
-    let http = reqwest::Client::builder().build()?;
+    let http = messages::http::client()?;
     let bind_addr = cfg.bind_addr.clone();
     let app = routes::router(AppState::new(pool, cfg, http, irc));
 

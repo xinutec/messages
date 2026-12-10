@@ -5,6 +5,7 @@
 
 pub mod attach;
 pub mod db;
+pub mod http;
 pub mod parse;
 pub mod send;
 pub mod telegram;
