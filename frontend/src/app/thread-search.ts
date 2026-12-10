@@ -3,7 +3,7 @@
 // phone the shell's own box is hidden while a thread is open, so this is the
 // one there.
 
-import { type Signal, signal } from '@angular/core';
+import { type DestroyRef, type Signal, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { Subject, catchError, of, switchMap } from 'rxjs';
 
@@ -18,8 +18,12 @@ export class ThreadSearch {
   readonly failed = signal(false);
   private readonly asked = new Subject<string>();
 
-  /** Built with the thread, which is the injection context `takeUntilDestroyed` needs. */
-  constructor(api: MessagesApi, where: Signal<{ origin: Origin; id: string } | null>) {
+  /** Lives as long as the thread whose `DestroyRef` it is handed. */
+  constructor(
+    api: MessagesApi,
+    where: Signal<{ origin: Origin; id: string } | null>,
+    destroyRef: DestroyRef,
+  ) {
     // `switchMap`, so a slow answer cannot land after a newer one.
     this.asked
       .pipe(
@@ -34,7 +38,7 @@ export class ThreadSearch {
             }),
           );
         }),
-        takeUntilDestroyed(),
+        takeUntilDestroyed(destroyRef),
       )
       .subscribe((hits) => {
         this.hits.set(hits);

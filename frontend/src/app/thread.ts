@@ -189,7 +189,7 @@ export class Thread {
     return c ? this.store.title(c) : { text: 'Conversation', provisional: true };
   });
 
-  protected readonly search = new ThreadSearch(this.api, this.where);
+  protected readonly search = new ThreadSearch(this.api, this.where, inject(DestroyRef));
 
   /** All fetched messages, ascending by ts; only a window is rendered. */
   readonly messages = signal<Message[]>([]);
