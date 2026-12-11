@@ -7,3 +7,5 @@
 # Local env for the import tools.
 .env
 secret.env
+.kotlin/
+/result
