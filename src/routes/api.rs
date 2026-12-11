@@ -154,7 +154,7 @@ pub(super) async fn serve_held(
     asked: HeaderMap,
 ) -> Result<Response, AppError> {
     let Some(name) = std::path::Path::new(stored).file_name() else {
-        tracing::warn!("{what}: the stored name names no file: {stored:?}");
+        tracing::warn!("{what:?}: the stored name names no file: {stored:?}");
         return Err(AppError::NotFound);
     };
     let path = std::path::Path::new(dir).join(name);
@@ -163,7 +163,7 @@ pub(super) async fn serve_held(
     let Ok(mut res) = ServeFile::new(&path).oneshot(req).await;
     if res.status() == StatusCode::NOT_FOUND {
         tracing::warn!(
-            "{what}: recorded as held, but {} is missing",
+            "{what:?}: recorded as held, but {} is missing",
             path.display()
         );
         return Err(AppError::NotFound);
@@ -503,7 +503,7 @@ async fn send_queued(
     };
     let outcome = crate::outbox::wait(&app.pool, outbox, row).await?;
     // Logged by conversation and row, never the message.
-    tracing::info!("{outbox:?} send {row} to {id}: {outcome:?}");
+    tracing::info!("{outbox:?} send {row} to {id:?}: {outcome:?}");
     Ok(Json(match outcome {
         Outcome::Sent { archived, note } => SendResult::sent(archived, note),
         Outcome::Refused(why) => SendResult::not_sent(why),
