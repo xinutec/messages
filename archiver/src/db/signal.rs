@@ -206,55 +206,31 @@ impl Db {
         Ok(res.rows_affected())
     }
 
-    /// The original an edit's target stands for: Signal can address an edit to
-    /// the edit before it, and every version is filed against the original, as
-    /// the viewer gathers them. The target itself when it is no edit, or unknown.
-    async fn edit_root(&self, sender_uuid: &str, target_ts: i64) -> Result<i64> {
-        let root: Option<i64> = sqlx::query_scalar(
-            "SELECT edit_of_ts FROM messages
-              WHERE sender_uuid = ? AND server_ts = ? AND edit_of_ts IS NOT NULL
-              LIMIT 1",
-        )
-        .bind(sender_uuid)
-        .bind(target_ts)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(root.unwrap_or(target_ts))
-    }
-
     /// Flag an archived original as edited (content kept; edits are separate rows).
     /// Returns rows marked (0 if we never archived the original).
     pub async fn mark_edited(&self, sender_uuid: &str, target_ts: i64) -> Result<u64> {
-        let target_ts = self.edit_root(sender_uuid, target_ts).await?;
-        let res = sqlx::query(
-            "UPDATE messages SET edited = 1 \
-             WHERE sender_uuid = ? AND server_ts = ? AND edit_of_ts IS NULL",
-        )
-        .bind(sender_uuid)
-        .bind(target_ts)
-        .execute(&self.pool)
-        .await?;
-        Ok(res.rows_affected())
+        mark_edited(&mut *self.pool.acquire().await?, sender_uuid, target_ts).await
     }
 
     /// Store an edited version as its own row, linked to the original via
-    /// `edit_of_ts`, also when Signal named an earlier edit (`edit_root`).
+    /// `edit_of_ts`, also when Signal named an earlier edit.
     pub async fn insert_edit(&self, e: &crate::parse::Edit) -> Result<Option<u64>> {
-        let edit_of_ts = self.edit_root(&e.sender, e.target_ts).await?;
-        let res = sqlx::query(
-            "INSERT IGNORE INTO messages \
-                (thread_id, sender_uuid, server_ts, body, is_outgoing, edit_of_ts) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(e.thread_id.to_string())
-        .bind(&e.sender)
-        .bind(e.edit_ts)
-        .bind(e.body.as_deref())
-        .bind(e.is_outgoing)
-        .bind(edit_of_ts)
-        .execute(&self.pool)
-        .await?;
-        Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+        insert_edit(&mut *self.pool.acquire().await?, e).await
+    }
+
+    /// An edit and everything it carries, in one transaction, as
+    /// [`Self::store_message`] stores a message: the original flagged, the new
+    /// version with its styles and mentions. Returns the originals flagged.
+    pub async fn store_edit(&self, e: &crate::parse::Edit) -> Result<u64> {
+        let mut tx = self.pool.begin().await?;
+        upsert_conversation(&mut tx, &e.thread_id).await?;
+        let flagged = mark_edited(&mut tx, &e.sender, e.target_ts).await?;
+        if let Some(row) = insert_edit(&mut tx, e).await? {
+            insert_text_styles(&mut tx, row, &e.styles).await?;
+            insert_mentions(&mut tx, row, &e.mentions).await?;
+        }
+        tx.commit().await?;
+        Ok(flagged)
     }
 
     /// Record a message row's styled runs.
@@ -325,19 +301,15 @@ impl Db {
     }
 
     pub async fn insert_reaction(&self, r: &crate::parse::Reaction) -> Result<()> {
-        sqlx::query(
-            "INSERT IGNORE INTO reactions
-                (thread_id, target_ts, author_uuid, emoji, reaction_ts, removed)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(r.thread_id.to_string())
-        .bind(r.target_ts)
-        .bind(&r.author)
-        .bind(r.emoji.as_deref())
-        .bind(r.reaction_ts)
-        .bind(r.removed)
-        .execute(&self.pool)
-        .await?;
+        insert_reaction(&mut *self.pool.acquire().await?, r).await
+    }
+
+    /// A reaction and its conversation, in one transaction.
+    pub async fn store_reaction(&self, r: &crate::parse::Reaction) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        upsert_conversation(&mut tx, &r.thread_id).await?;
+        insert_reaction(&mut tx, r).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -687,4 +659,75 @@ pub struct SignalQuote {
 
 fn fit_note(note: &str) -> String {
     note.chars().take(255).collect()
+}
+
+// An edit's and a reaction's writes, on the caller's connection, so
+// `Db::store_edit` and `Db::store_reaction` can make each one transaction.
+
+/// The original an edit's target stands for: Signal can address an edit to
+/// the edit before it, and every version is filed against the original, as
+/// the viewer gathers them. The target itself when it is no edit, or unknown.
+async fn edit_root(conn: &mut MySqlConnection, sender_uuid: &str, target_ts: i64) -> Result<i64> {
+    let root: Option<i64> = sqlx::query_scalar(
+        "SELECT edit_of_ts FROM messages
+          WHERE sender_uuid = ? AND server_ts = ? AND edit_of_ts IS NOT NULL
+          LIMIT 1",
+    )
+    .bind(sender_uuid)
+    .bind(target_ts)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(root.unwrap_or(target_ts))
+}
+
+/// Flag an archived original as edited (content kept; edits are separate rows).
+/// Returns rows marked (0 if we never archived the original).
+async fn mark_edited(conn: &mut MySqlConnection, sender_uuid: &str, target_ts: i64) -> Result<u64> {
+    let target_ts = edit_root(&mut *conn, sender_uuid, target_ts).await?;
+    let res = sqlx::query(
+        "UPDATE messages SET edited = 1 \
+         WHERE sender_uuid = ? AND server_ts = ? AND edit_of_ts IS NULL",
+    )
+    .bind(sender_uuid)
+    .bind(target_ts)
+    .execute(&mut *conn)
+    .await?;
+    Ok(res.rows_affected())
+}
+
+/// Store an edited version as its own row, linked to the original via
+/// `edit_of_ts`, also when Signal named an earlier edit (`edit_root`).
+async fn insert_edit(conn: &mut MySqlConnection, e: &crate::parse::Edit) -> Result<Option<u64>> {
+    let edit_of_ts = edit_root(&mut *conn, &e.sender, e.target_ts).await?;
+    let res = sqlx::query(
+        "INSERT IGNORE INTO messages \
+            (thread_id, sender_uuid, server_ts, body, is_outgoing, edit_of_ts) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(e.thread_id.to_string())
+    .bind(&e.sender)
+    .bind(e.edit_ts)
+    .bind(e.body.as_deref())
+    .bind(e.is_outgoing)
+    .bind(edit_of_ts)
+    .execute(&mut *conn)
+    .await?;
+    Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+}
+
+async fn insert_reaction(conn: &mut MySqlConnection, r: &crate::parse::Reaction) -> Result<()> {
+    sqlx::query(
+        "INSERT IGNORE INTO reactions
+            (thread_id, target_ts, author_uuid, emoji, reaction_ts, removed)
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(r.thread_id.to_string())
+    .bind(r.target_ts)
+    .bind(&r.author)
+    .bind(r.emoji.as_deref())
+    .bind(r.reaction_ts)
+    .bind(r.removed)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

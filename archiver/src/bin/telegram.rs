@@ -825,26 +825,9 @@ async fn store(
     // A message can arrive from a conversation the sweep has not listed yet; the
     // viewer's join needs its row. Only then is the kind guessed; the sweep's
     // stands, and the next sweep names it.
-    db.ensure_telegram_conversation(row.conversation_id, kind_from_space(&row))
-        .await?;
     let outcome = db
-        .store_telegram_message(&row, sender_name.as_deref())
+        .store_telegram(&row, kind_from_space(&row), sender_name.as_deref())
         .await?;
-    db.replace_telegram_reactions(row.conversation_id, row.msg_id, &row.reactions.counts)
-        .await?;
-    db.record_telegram_reaction_authors(row.conversation_id, row.msg_id, &row.reactions)
-        .await?;
-    db.replace_telegram_entities(
-        row.conversation_id,
-        row.msg_id,
-        &row.entities,
-        outcome == TelegramStored::Edited,
-    )
-    .await?;
-    if let Some(call) = &row.call {
-        db.record_telegram_call(row.conversation_id, row.msg_id, call)
-            .await?;
-    }
     if outcome == TelegramStored::Edited {
         tracing::info!(
             "message {}/{} was edited; the previous text is kept",

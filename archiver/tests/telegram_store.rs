@@ -1365,3 +1365,60 @@ async fn a_reaction_moving_the_edit_date_files_no_version() {
         vec![(Some(1_700_000_300), "hello".to_owned())]
     );
 }
+
+/// The backfill and the live stream store the same messages at once. A message
+/// and its parts are one transaction, so the two can deadlock; the store retries,
+/// and every message lands with its reactions and formatting.
+#[tokio::test]
+async fn two_writers_storing_the_same_messages_both_land() {
+    let Some((db, pool)) = connect().await else {
+        return;
+    };
+    let _ = tracing_subscriber::fmt().with_test_writer().try_init();
+    let id = ids(43);
+    let writer = |db: Db, seed: i32| async move {
+        for round in 0..30 {
+            for k in 0..10 {
+                let mut r = row(id.conversation, PeerSpace::User, id.msg_base + k, "hello");
+                if round % 3 == 2 {
+                    r.text = Some(format!("hello again {round}"));
+                    r.edited_at = Some(1_700_000_000 + i64::from(round));
+                }
+                r.reactions.counts = vec![Reaction {
+                    emoji: Some("👍".to_owned()),
+                    custom_emoji_id: None,
+                    cnt: round + seed,
+                    chosen: false,
+                }];
+                r.entities = vec![Entity {
+                    kind: "bold",
+                    offset_utf16: 0,
+                    length_utf16: 5,
+                    url: None,
+                    user_id: None,
+                    language: None,
+                    document_id: None,
+                }];
+                db.store_telegram(&r, ConvKind::Dm, None)
+                    .await
+                    .expect("a store lands, retried past a deadlock");
+            }
+        }
+    };
+    let (a, b) = tokio::join!(writer(db.clone(), 0), writer(db.clone(), 100));
+    let ((), ()) = (a, b);
+
+    let parts: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM telegram_messages m
+           JOIN telegram_reactions r
+             ON r.conversation_id = m.conversation_id AND r.msg_id = m.msg_id
+           JOIN telegram_message_entities e
+             ON e.conversation_id = m.conversation_id AND e.msg_id = m.msg_id
+          WHERE m.conversation_id = ?",
+    )
+    .bind(id.conversation)
+    .fetch_one(&pool)
+    .await
+    .expect("count the parts");
+    assert_eq!(parts, 10, "each message with its reaction and its entity");
+}

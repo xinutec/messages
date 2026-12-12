@@ -82,6 +82,47 @@ async fn an_edit_of_an_edit_is_filed_against_the_original() {
     assert_eq!(points, [(first, sent), (second, sent)]);
 }
 
+#[tokio::test]
+async fn an_edit_lands_with_its_styles_and_flags_its_original() {
+    let Some((db, pool)) = connect().await else {
+        return;
+    };
+    let pid = i64::from(std::process::id());
+    let sender = format!("store-edit-{pid}");
+    let thread = ThreadId::Dm(sender.clone());
+    let sent = 1_700_000_500_000 + pid * 1_000;
+
+    db.insert_message(&original(&sender, sent)).await.unwrap();
+    let mut e = edit(&thread, &sender, sent + 10, "bold words", sent);
+    e.styles.push(signal_archiver::parse::TextStyle {
+        style: "BOLD".to_owned(),
+        start_utf16: 0,
+        length_utf16: 4,
+    });
+    assert_eq!(db.store_edit(&e).await.unwrap(), 1);
+
+    let (edited,): (bool,) =
+        sqlx::query_as("SELECT edited FROM messages WHERE sender_uuid = ? AND server_ts = ?")
+            .bind(&sender)
+            .bind(sent)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(edited);
+    let (styles,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM signal_text_styles s
+           JOIN messages m ON m.id = s.message_id
+          WHERE m.sender_uuid = ? AND m.server_ts = ? AND m.edit_of_ts = ?",
+    )
+    .bind(&sender)
+    .bind(sent + 10)
+    .bind(sent)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(styles, 1);
+}
+
 /// Our own edit of `of`, sent at `ts`.
 fn edit(thread: &ThreadId, sender: &str, ts: i64, body: &str, of: i64) -> Edit {
     Edit {

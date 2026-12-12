@@ -2,7 +2,7 @@
 //! entities and calls, read marks, fetched media, and walk progress.
 
 use anyhow::Result;
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, MySqlConnection};
 
 use super::Db;
 
@@ -36,16 +36,73 @@ impl Db {
     /// Make sure a conversation a message arrived in exists, with `kind` as
     /// guessed from its id. A row already there keeps its kind: the guess cannot
     /// tell a supergroup from a broadcast, and the sweep, which can, set it.
+    /// A message and everything it carries, in one transaction: its
+    /// conversation, the row (or its edit), reaction counts and authors,
+    /// entities and the call. Retried on a deadlock, which the backfill and the
+    /// live stream can provoke on one message.
+    pub async fn store_telegram(
+        &self,
+        row: &crate::telegram::map::Row,
+        kind: crate::telegram::ConvKind,
+        sender_name: Option<&str>,
+    ) -> Result<TelegramStored> {
+        let mut tries = 0;
+        loop {
+            tries += 1;
+            match self.store_telegram_once(row, kind, sender_name).await {
+                Err(e) if tries < 4 && is_deadlock(&e) => {
+                    tracing::warn!(
+                        "telegram {}/{}: deadlock storing it, try {tries}",
+                        row.conversation_id,
+                        row.msg_id
+                    );
+                }
+                other => return other,
+            }
+        }
+    }
+
+    async fn store_telegram_once(
+        &self,
+        row: &crate::telegram::map::Row,
+        kind: crate::telegram::ConvKind,
+        sender_name: Option<&str>,
+    ) -> Result<TelegramStored> {
+        let mut tx = self.pool.begin().await?;
+        ensure_telegram_conversation(&mut tx, row.conversation_id, kind).await?;
+        let outcome = store_telegram_message(&mut tx, row, sender_name).await?;
+        replace_telegram_reactions(
+            &mut tx,
+            row.conversation_id,
+            row.msg_id,
+            &row.reactions.counts,
+        )
+        .await?;
+        record_telegram_reaction_authors(&mut tx, row.conversation_id, row.msg_id, &row.reactions)
+            .await?;
+        replace_telegram_entities(
+            &mut tx,
+            row.conversation_id,
+            row.msg_id,
+            &row.entities,
+            outcome == TelegramStored::Edited,
+        )
+        .await?;
+        if let Some(call) = &row.call {
+            record_telegram_call(&mut tx, row.conversation_id, row.msg_id, call).await?;
+        }
+        tx.commit().await?;
+        Ok(outcome)
+    }
+
     pub async fn ensure_telegram_conversation(
         &self,
         id: i64,
         kind: crate::telegram::ConvKind,
     ) -> Result<()> {
-        sqlx::query("INSERT IGNORE INTO telegram_conversations (id, kind) VALUES (?, ?)")
-            .bind(id)
-            .bind(kind.as_str())
-            .execute(&self.pool)
-            .await?;
+        let mut tx = self.pool.begin().await?;
+        ensure_telegram_conversation(&mut tx, id, kind).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -66,194 +123,10 @@ impl Db {
         row: &crate::telegram::map::Row,
         sender_name: Option<&str>,
     ) -> Result<TelegramStored> {
-        let inserted = sqlx::query(
-            "INSERT IGNORE INTO telegram_messages
-                (conversation_id, msg_id, sent_at, sender_id, sender_name,
-                 is_outgoing, kind, text, media_kind, media_size, media_mime,
-                 edited_at, edit_hidden, reply_to_msg_id, fwd_from_id, fwd_from_name,
-                 fwd_date, fwd_channel_post, grouped_id, via_bot_id, ttl_period,
-                 reply_quote, reply_to_peer_id, service_action)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                     ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(row.conversation_id)
-        .bind(row.msg_id)
-        .bind(row.sent_at)
-        .bind(row.sender_id)
-        .bind(sender_name)
-        .bind(row.is_outgoing)
-        .bind(row.kind.as_str())
-        .bind(row.text.as_deref())
-        .bind(row.media_kind.map(|m| m.as_str()))
-        .bind(row.media_size)
-        .bind(row.media_mime.as_deref())
-        .bind(row.edited_at)
-        .bind(row.edit_hidden)
-        .bind(row.reply_to_msg_id)
-        .bind(row.fwd_from_id)
-        .bind(row.fwd_from_name.as_deref())
-        .bind(row.fwd_date)
-        .bind(row.fwd_channel_post)
-        .bind(row.grouped_id)
-        .bind(row.via_bot_id)
-        .bind(row.ttl_period)
-        .bind(row.reply_quote.as_deref())
-        .bind(row.reply_to_peer_id)
-        .bind(row.service_action)
-        .execute(&self.pool)
-        .await?;
-        if inserted.rows_affected() != 0 {
-            return Ok(TelegramStored::Inserted);
-        }
-
-        // Enrichment: fill columns the stored row has as NULL, so a re-walk can
-        // populate columns added after the row landed. Every column that can be
-        // NULL for a reason other than "the message has none" belongs here.
-        // A known value is never overwritten: these facts do not change, so a
-        // disagreement is a bug to see, not to paper over. The WHERE repeats each
-        // value because sqlx connects with CLIENT_FOUND_ROWS: `rows_affected`
-        // counts matched rows, and only this guard makes it count changed ones.
-        let enriched = sqlx::query(
-            "UPDATE telegram_messages
-                SET media_kind = COALESCE(media_kind, ?),
-                    media_size = COALESCE(media_size, ?),
-                    media_mime = COALESCE(media_mime, ?),
-                    edit_hidden = COALESCE(edit_hidden, ?),
-                    fwd_from_id = COALESCE(fwd_from_id, ?),
-                    fwd_from_name = COALESCE(fwd_from_name, ?),
-                    sender_name = COALESCE(sender_name, ?),
-                    fwd_date = COALESCE(fwd_date, ?),
-                    fwd_channel_post = COALESCE(fwd_channel_post, ?),
-                    grouped_id = COALESCE(grouped_id, ?),
-                    via_bot_id = COALESCE(via_bot_id, ?),
-                    ttl_period = COALESCE(ttl_period, ?),
-                    reply_quote = COALESCE(reply_quote, ?),
-                    reply_to_peer_id = COALESCE(reply_to_peer_id, ?),
-                    service_action = COALESCE(service_action, ?)
-              WHERE conversation_id = ? AND msg_id = ?
-                AND ((media_size IS NULL AND ? IS NOT NULL)
-                  OR (media_mime IS NULL AND ? IS NOT NULL)
-                  OR (media_kind IS NULL AND ? IS NOT NULL)
-                  OR (fwd_from_id IS NULL AND ? IS NOT NULL)
-                  OR (fwd_from_name IS NULL AND ? IS NOT NULL)
-                  OR (sender_name IS NULL AND ? IS NOT NULL)
-                  OR (fwd_date IS NULL AND ? IS NOT NULL)
-                  OR (fwd_channel_post IS NULL AND ? IS NOT NULL)
-                  OR (grouped_id IS NULL AND ? IS NOT NULL)
-                  OR (via_bot_id IS NULL AND ? IS NOT NULL)
-                  OR (ttl_period IS NULL AND ? IS NOT NULL)
-                  OR (reply_quote IS NULL AND ? IS NOT NULL)
-                  OR (reply_to_peer_id IS NULL AND ? IS NOT NULL)
-                  OR (service_action IS NULL AND ? IS NOT NULL)
-                  OR edit_hidden IS NULL)",
-        )
-        .bind(row.media_kind.map(|m| m.as_str()))
-        .bind(row.media_size)
-        .bind(row.media_mime.as_deref())
-        .bind(row.edit_hidden)
-        .bind(row.fwd_from_id)
-        .bind(row.fwd_from_name.as_deref())
-        .bind(sender_name)
-        .bind(row.fwd_date)
-        .bind(row.fwd_channel_post)
-        .bind(row.grouped_id)
-        .bind(row.via_bot_id)
-        .bind(row.ttl_period)
-        .bind(row.reply_quote.as_deref())
-        .bind(row.reply_to_peer_id)
-        .bind(row.service_action)
-        .bind(row.conversation_id)
-        .bind(row.msg_id)
-        .bind(row.media_size)
-        .bind(row.media_mime.as_deref())
-        .bind(row.media_kind.map(|m| m.as_str()))
-        .bind(row.fwd_from_id)
-        .bind(row.fwd_from_name.as_deref())
-        .bind(sender_name)
-        .bind(row.fwd_date)
-        .bind(row.fwd_channel_post)
-        .bind(row.grouped_id)
-        .bind(row.via_bot_id)
-        .bind(row.ttl_period)
-        .bind(row.reply_quote.as_deref())
-        .bind(row.reply_to_peer_id)
-        .bind(row.service_action)
-        .execute(&self.pool)
-        .await?
-        .rows_affected()
-            != 0;
-
-        let existing: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
-            "SELECT text, edited_at FROM telegram_messages
-              WHERE conversation_id = ? AND msg_id = ?",
-        )
-        .bind(row.conversation_id)
-        .bind(row.msg_id)
-        .fetch_optional(&self.pool)
-        .await?;
-
-        let same_words = if enriched {
-            TelegramStored::Enriched
-        } else {
-            TelegramStored::Unchanged
-        };
         let mut tx = self.pool.begin().await?;
-        let outcome = match existing {
-            // Gone between the insert and the read; the next delivery inserts it.
-            None => TelegramStored::Unchanged,
-            Some((_, stored_edit)) if stored_edit == row.edited_at => same_words,
-            // Telegram moves `edit_date` for a reaction too. The words did not
-            // change, so there is no version to file; the date is kept as
-            // Telegram has it, and the viewer reads "edited" off the history.
-            Some((stored_text, stored_edit)) if stored_text == row.text => {
-                sqlx::query(
-                    "UPDATE telegram_messages SET edited_at = ?
-                      WHERE conversation_id = ? AND msg_id = ? AND edited_at <=> ?",
-                )
-                .bind(row.edited_at)
-                .bind(row.conversation_id)
-                .bind(row.msg_id)
-                .bind(stored_edit)
-                .execute(&mut *tx)
-                .await?;
-                same_words
-            }
-            Some((stored_text, stored_edit)) => {
-                // The superseded version, under the `edit_date` it carried; see v18.
-                sqlx::query(
-                    "INSERT IGNORE INTO telegram_message_edits
-                        (conversation_id, msg_id, was_edited_at, text)
-                     VALUES (?, ?, ?, ?)",
-                )
-                .bind(row.conversation_id)
-                .bind(row.msg_id)
-                .bind(stored_edit)
-                .bind(stored_text.as_deref())
-                .execute(&mut *tx)
-                .await?;
-                let updated = sqlx::query(
-                    "UPDATE telegram_messages
-                        SET text = ?, media_kind = ?, edited_at = ?
-                      WHERE conversation_id = ? AND msg_id = ? AND edited_at <=> ?",
-                )
-                .bind(row.text.as_deref())
-                .bind(row.media_kind.map(|m| m.as_str()))
-                .bind(row.edited_at)
-                .bind(row.conversation_id)
-                .bind(row.msg_id)
-                .bind(stored_edit)
-                .execute(&mut *tx)
-                .await?;
-                if updated.rows_affected() == 0 {
-                    // Another writer edited it since the read, and filed its history.
-                    TelegramStored::Unchanged
-                } else {
-                    TelegramStored::Edited
-                }
-            }
-        };
+        let out = store_telegram_message(&mut tx, row, sender_name).await?;
         tx.commit().await?;
-        Ok(outcome)
+        Ok(out)
     }
 
     /// Set a message's reaction counts to what Telegram last reported, dating any
@@ -268,50 +141,8 @@ impl Db {
         msg_id: i32,
         reactions: &[crate::telegram::map::Reaction],
     ) -> Result<()> {
-        if reactions.is_empty() {
-            return Ok(());
-        }
         let mut tx = self.pool.begin().await?;
-
-        // A reaction marked removed that reappears is current again.
-        for r in reactions {
-            sqlx::query(
-                "INSERT INTO telegram_reactions
-                    (conversation_id, msg_id, emoji, custom_emoji_id, cnt, chosen)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE
-                    cnt = VALUES(cnt), chosen = VALUES(chosen), removed_at = NULL",
-            )
-            .bind(conversation_id)
-            .bind(msg_id)
-            .bind(r.emoji.as_deref())
-            .bind(r.custom_emoji_id)
-            .bind(r.cnt)
-            .bind(r.chosen)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        // On `reaction_key`, the non-null identity: `NOT IN` over a nullable column
-        // is never true.
-        let keep = reactions
-            .iter()
-            .map(|r| reaction_key(r.emoji.as_deref(), r.custom_emoji_id))
-            .collect::<Vec<_>>();
-        let placeholders = vec!["?"; keep.len()].join(",");
-        let sql = format!(
-            "UPDATE telegram_reactions SET removed_at = CURRENT_TIMESTAMP
-              WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
-                AND reaction_key NOT IN ({placeholders})",
-        );
-        let mut q = sqlx::query(AssertSqlSafe(sql))
-            .bind(conversation_id)
-            .bind(msg_id);
-        for k in &keep {
-            q = q.bind(k);
-        }
-        q.execute(&mut *tx).await?;
-
+        replace_telegram_reactions(&mut tx, conversation_id, msg_id, reactions).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -326,56 +157,8 @@ impl Db {
         msg_id: i32,
         reactions: &crate::telegram::map::Reactions,
     ) -> Result<()> {
-        if reactions.authors.is_empty() {
-            return Ok(());
-        }
         let mut tx = self.pool.begin().await?;
-
-        // `reacted_at` keeps its first observation.
-        for a in &reactions.authors {
-            sqlx::query(
-                "INSERT INTO telegram_reaction_authors
-                    (conversation_id, msg_id, peer_id, emoji, custom_emoji_id, reacted_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE removed_at = NULL",
-            )
-            .bind(conversation_id)
-            .bind(msg_id)
-            .bind(a.peer_id)
-            .bind(a.emoji.as_deref())
-            .bind(a.custom_emoji_id)
-            .bind(a.reacted_at)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        if reactions.complete {
-            // On `reaction_key`, as in `replace_telegram_reactions`.
-            let keep = reactions
-                .authors
-                .iter()
-                .map(|a| {
-                    (
-                        a.peer_id,
-                        reaction_key(a.emoji.as_deref(), a.custom_emoji_id),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let placeholders = vec!["(?,?)"; keep.len()].join(",");
-            let sql = format!(
-                "UPDATE telegram_reaction_authors SET removed_at = CURRENT_TIMESTAMP
-                  WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
-                    AND (peer_id, reaction_key) NOT IN ({placeholders})",
-            );
-            let mut q = sqlx::query(AssertSqlSafe(sql))
-                .bind(conversation_id)
-                .bind(msg_id);
-            for (peer_id, key) in &keep {
-                q = q.bind(peer_id).bind(key);
-            }
-            q.execute(&mut *tx).await?;
-        }
-
+        record_telegram_reaction_authors(&mut tx, conversation_id, msg_id, reactions).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -391,59 +174,8 @@ impl Db {
         entities: &[crate::telegram::map::Entity],
         text_changed: bool,
     ) -> Result<()> {
-        if entities.is_empty() {
-            if text_changed {
-                sqlx::query(
-                    "UPDATE telegram_message_entities SET removed_at = CURRENT_TIMESTAMP
-                      WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL",
-                )
-                .bind(conversation_id)
-                .bind(msg_id)
-                .execute(&self.pool)
-                .await?;
-            }
-            return Ok(());
-        }
         let mut tx = self.pool.begin().await?;
-
-        for e in entities {
-            sqlx::query(
-                "INSERT INTO telegram_message_entities
-                    (conversation_id, msg_id, kind, offset_utf16, length_utf16,
-                     url, user_id, language, document_id)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                 ON DUPLICATE KEY UPDATE
-                    url = VALUES(url), user_id = VALUES(user_id),
-                    language = VALUES(language), document_id = VALUES(document_id),
-                    removed_at = NULL",
-            )
-            .bind(conversation_id)
-            .bind(msg_id)
-            .bind(e.kind)
-            .bind(e.offset_utf16)
-            .bind(e.length_utf16)
-            .bind(e.url.as_deref())
-            .bind(e.user_id)
-            .bind(e.language.as_deref())
-            .bind(e.document_id)
-            .execute(&mut *tx)
-            .await?;
-        }
-
-        let placeholders = vec!["(?,?,?)"; entities.len()].join(",");
-        let sql = format!(
-            "UPDATE telegram_message_entities SET removed_at = CURRENT_TIMESTAMP
-              WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
-                AND (kind, offset_utf16, length_utf16) NOT IN ({placeholders})",
-        );
-        let mut q = sqlx::query(AssertSqlSafe(sql))
-            .bind(conversation_id)
-            .bind(msg_id);
-        for e in entities {
-            q = q.bind(e.kind).bind(e.offset_utf16).bind(e.length_utf16);
-        }
-        q.execute(&mut *tx).await?;
-
+        replace_telegram_entities(&mut tx, conversation_id, msg_id, entities, text_changed).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -457,23 +189,9 @@ impl Db {
         msg_id: i32,
         call: &crate::telegram::map::Call,
     ) -> Result<()> {
-        sqlx::query(
-            "INSERT INTO telegram_calls
-                (conversation_id, msg_id, call_id, duration_s, reason, video)
-             VALUES (?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-                duration_s = COALESCE(duration_s, VALUES(duration_s)),
-                reason = COALESCE(reason, VALUES(reason)),
-                video = VALUES(video)",
-        )
-        .bind(conversation_id)
-        .bind(msg_id)
-        .bind(call.call_id)
-        .bind(call.duration_s)
-        .bind(call.reason)
-        .bind(call.video)
-        .execute(&self.pool)
-        .await?;
+        let mut tx = self.pool.begin().await?;
+        record_telegram_call(&mut tx, conversation_id, msg_id, call).await?;
+        tx.commit().await?;
         Ok(())
     }
 
@@ -948,4 +666,419 @@ pub enum TelegramDeleteScope {
     /// `updateDeleteMessages`, whose ids are in the sequence private chats and
     /// basic groups share.
     SharedSequence,
+}
+
+/// MariaDB's deadlock (1213, SQLSTATE 40001): the transaction was rolled back
+/// and may be run again.
+fn is_deadlock(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<sqlx::Error>()
+        .and_then(|e| e.as_database_error())
+        .is_some_and(|d| d.code().as_deref() == Some("40001"))
+}
+
+// A stored message's writes, on the caller's connection, so
+// `Db::store_telegram` can make them one transaction.
+
+async fn ensure_telegram_conversation(
+    conn: &mut MySqlConnection,
+    id: i64,
+    kind: crate::telegram::ConvKind,
+) -> Result<()> {
+    sqlx::query("INSERT IGNORE INTO telegram_conversations (id, kind) VALUES (?, ?)")
+        .bind(id)
+        .bind(kind.as_str())
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+async fn store_telegram_message(
+    conn: &mut MySqlConnection,
+    row: &crate::telegram::map::Row,
+    sender_name: Option<&str>,
+) -> Result<TelegramStored> {
+    let inserted = sqlx::query(
+        "INSERT IGNORE INTO telegram_messages
+            (conversation_id, msg_id, sent_at, sender_id, sender_name,
+             is_outgoing, kind, text, media_kind, media_size, media_mime,
+             edited_at, edit_hidden, reply_to_msg_id, fwd_from_id, fwd_from_name,
+             fwd_date, fwd_channel_post, grouped_id, via_bot_id, ttl_period,
+             reply_quote, reply_to_peer_id, service_action)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+                 ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(row.conversation_id)
+    .bind(row.msg_id)
+    .bind(row.sent_at)
+    .bind(row.sender_id)
+    .bind(sender_name)
+    .bind(row.is_outgoing)
+    .bind(row.kind.as_str())
+    .bind(row.text.as_deref())
+    .bind(row.media_kind.map(|m| m.as_str()))
+    .bind(row.media_size)
+    .bind(row.media_mime.as_deref())
+    .bind(row.edited_at)
+    .bind(row.edit_hidden)
+    .bind(row.reply_to_msg_id)
+    .bind(row.fwd_from_id)
+    .bind(row.fwd_from_name.as_deref())
+    .bind(row.fwd_date)
+    .bind(row.fwd_channel_post)
+    .bind(row.grouped_id)
+    .bind(row.via_bot_id)
+    .bind(row.ttl_period)
+    .bind(row.reply_quote.as_deref())
+    .bind(row.reply_to_peer_id)
+    .bind(row.service_action)
+    .execute(&mut *conn)
+    .await?;
+    if inserted.rows_affected() != 0 {
+        return Ok(TelegramStored::Inserted);
+    }
+
+    // Enrichment: fill columns the stored row has as NULL, so a re-walk can
+    // populate columns added after the row landed. Every column that can be
+    // NULL for a reason other than "the message has none" belongs here.
+    // A known value is never overwritten: these facts do not change, so a
+    // disagreement is a bug to see, not to paper over. The WHERE repeats each
+    // value because sqlx connects with CLIENT_FOUND_ROWS: `rows_affected`
+    // counts matched rows, and only this guard makes it count changed ones.
+    let enriched = sqlx::query(
+        "UPDATE telegram_messages
+            SET media_kind = COALESCE(media_kind, ?),
+                media_size = COALESCE(media_size, ?),
+                media_mime = COALESCE(media_mime, ?),
+                edit_hidden = COALESCE(edit_hidden, ?),
+                fwd_from_id = COALESCE(fwd_from_id, ?),
+                fwd_from_name = COALESCE(fwd_from_name, ?),
+                sender_name = COALESCE(sender_name, ?),
+                fwd_date = COALESCE(fwd_date, ?),
+                fwd_channel_post = COALESCE(fwd_channel_post, ?),
+                grouped_id = COALESCE(grouped_id, ?),
+                via_bot_id = COALESCE(via_bot_id, ?),
+                ttl_period = COALESCE(ttl_period, ?),
+                reply_quote = COALESCE(reply_quote, ?),
+                reply_to_peer_id = COALESCE(reply_to_peer_id, ?),
+                service_action = COALESCE(service_action, ?)
+          WHERE conversation_id = ? AND msg_id = ?
+            AND ((media_size IS NULL AND ? IS NOT NULL)
+              OR (media_mime IS NULL AND ? IS NOT NULL)
+              OR (media_kind IS NULL AND ? IS NOT NULL)
+              OR (fwd_from_id IS NULL AND ? IS NOT NULL)
+              OR (fwd_from_name IS NULL AND ? IS NOT NULL)
+              OR (sender_name IS NULL AND ? IS NOT NULL)
+              OR (fwd_date IS NULL AND ? IS NOT NULL)
+              OR (fwd_channel_post IS NULL AND ? IS NOT NULL)
+              OR (grouped_id IS NULL AND ? IS NOT NULL)
+              OR (via_bot_id IS NULL AND ? IS NOT NULL)
+              OR (ttl_period IS NULL AND ? IS NOT NULL)
+              OR (reply_quote IS NULL AND ? IS NOT NULL)
+              OR (reply_to_peer_id IS NULL AND ? IS NOT NULL)
+              OR (service_action IS NULL AND ? IS NOT NULL)
+              OR edit_hidden IS NULL)",
+    )
+    .bind(row.media_kind.map(|m| m.as_str()))
+    .bind(row.media_size)
+    .bind(row.media_mime.as_deref())
+    .bind(row.edit_hidden)
+    .bind(row.fwd_from_id)
+    .bind(row.fwd_from_name.as_deref())
+    .bind(sender_name)
+    .bind(row.fwd_date)
+    .bind(row.fwd_channel_post)
+    .bind(row.grouped_id)
+    .bind(row.via_bot_id)
+    .bind(row.ttl_period)
+    .bind(row.reply_quote.as_deref())
+    .bind(row.reply_to_peer_id)
+    .bind(row.service_action)
+    .bind(row.conversation_id)
+    .bind(row.msg_id)
+    .bind(row.media_size)
+    .bind(row.media_mime.as_deref())
+    .bind(row.media_kind.map(|m| m.as_str()))
+    .bind(row.fwd_from_id)
+    .bind(row.fwd_from_name.as_deref())
+    .bind(sender_name)
+    .bind(row.fwd_date)
+    .bind(row.fwd_channel_post)
+    .bind(row.grouped_id)
+    .bind(row.via_bot_id)
+    .bind(row.ttl_period)
+    .bind(row.reply_quote.as_deref())
+    .bind(row.reply_to_peer_id)
+    .bind(row.service_action)
+    .execute(&mut *conn)
+    .await?
+    .rows_affected()
+        != 0;
+
+    let existing: Option<(Option<String>, Option<i64>)> = sqlx::query_as(
+        "SELECT text, edited_at FROM telegram_messages
+          WHERE conversation_id = ? AND msg_id = ?",
+    )
+    .bind(row.conversation_id)
+    .bind(row.msg_id)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    let same_words = if enriched {
+        TelegramStored::Enriched
+    } else {
+        TelegramStored::Unchanged
+    };
+    let outcome = match existing {
+        // Gone between the insert and the read; the next delivery inserts it.
+        None => TelegramStored::Unchanged,
+        Some((_, stored_edit)) if stored_edit == row.edited_at => same_words,
+        // Telegram moves `edit_date` for a reaction too. The words did not
+        // change, so there is no version to file; the date is kept as
+        // Telegram has it, and the viewer reads "edited" off the history.
+        Some((stored_text, stored_edit)) if stored_text == row.text => {
+            sqlx::query(
+                "UPDATE telegram_messages SET edited_at = ?
+                  WHERE conversation_id = ? AND msg_id = ? AND edited_at <=> ?",
+            )
+            .bind(row.edited_at)
+            .bind(row.conversation_id)
+            .bind(row.msg_id)
+            .bind(stored_edit)
+            .execute(&mut *conn)
+            .await?;
+            same_words
+        }
+        Some((stored_text, stored_edit)) => {
+            // The superseded version, under the `edit_date` it carried; see v18.
+            sqlx::query(
+                "INSERT IGNORE INTO telegram_message_edits
+                    (conversation_id, msg_id, was_edited_at, text)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(row.conversation_id)
+            .bind(row.msg_id)
+            .bind(stored_edit)
+            .bind(stored_text.as_deref())
+            .execute(&mut *conn)
+            .await?;
+            let updated = sqlx::query(
+                "UPDATE telegram_messages
+                    SET text = ?, media_kind = ?, edited_at = ?
+                  WHERE conversation_id = ? AND msg_id = ? AND edited_at <=> ?",
+            )
+            .bind(row.text.as_deref())
+            .bind(row.media_kind.map(|m| m.as_str()))
+            .bind(row.edited_at)
+            .bind(row.conversation_id)
+            .bind(row.msg_id)
+            .bind(stored_edit)
+            .execute(&mut *conn)
+            .await?;
+            if updated.rows_affected() == 0 {
+                // Another writer edited it since the read, and filed its history.
+                TelegramStored::Unchanged
+            } else {
+                TelegramStored::Edited
+            }
+        }
+    };
+    Ok(outcome)
+}
+
+async fn replace_telegram_reactions(
+    conn: &mut MySqlConnection,
+    conversation_id: i64,
+    msg_id: i32,
+    reactions: &[crate::telegram::map::Reaction],
+) -> Result<()> {
+    if reactions.is_empty() {
+        return Ok(());
+    }
+
+    // A reaction marked removed that reappears is current again.
+    for r in reactions {
+        sqlx::query(
+            "INSERT INTO telegram_reactions
+                (conversation_id, msg_id, emoji, custom_emoji_id, cnt, chosen)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                cnt = VALUES(cnt), chosen = VALUES(chosen), removed_at = NULL",
+        )
+        .bind(conversation_id)
+        .bind(msg_id)
+        .bind(r.emoji.as_deref())
+        .bind(r.custom_emoji_id)
+        .bind(r.cnt)
+        .bind(r.chosen)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    // On `reaction_key`, the non-null identity: `NOT IN` over a nullable column
+    // is never true.
+    let keep = reactions
+        .iter()
+        .map(|r| reaction_key(r.emoji.as_deref(), r.custom_emoji_id))
+        .collect::<Vec<_>>();
+    let placeholders = vec!["?"; keep.len()].join(",");
+    let sql = format!(
+        "UPDATE telegram_reactions SET removed_at = CURRENT_TIMESTAMP
+          WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
+            AND reaction_key NOT IN ({placeholders})",
+    );
+    let mut q = sqlx::query(AssertSqlSafe(sql))
+        .bind(conversation_id)
+        .bind(msg_id);
+    for k in &keep {
+        q = q.bind(k);
+    }
+    q.execute(&mut *conn).await?;
+
+    Ok(())
+}
+
+async fn record_telegram_reaction_authors(
+    conn: &mut MySqlConnection,
+    conversation_id: i64,
+    msg_id: i32,
+    reactions: &crate::telegram::map::Reactions,
+) -> Result<()> {
+    if reactions.authors.is_empty() {
+        return Ok(());
+    }
+
+    // `reacted_at` keeps its first observation.
+    for a in &reactions.authors {
+        sqlx::query(
+            "INSERT INTO telegram_reaction_authors
+                (conversation_id, msg_id, peer_id, emoji, custom_emoji_id, reacted_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE removed_at = NULL",
+        )
+        .bind(conversation_id)
+        .bind(msg_id)
+        .bind(a.peer_id)
+        .bind(a.emoji.as_deref())
+        .bind(a.custom_emoji_id)
+        .bind(a.reacted_at)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    if reactions.complete {
+        // On `reaction_key`, as in `replace_telegram_reactions`.
+        let keep = reactions
+            .authors
+            .iter()
+            .map(|a| {
+                (
+                    a.peer_id,
+                    reaction_key(a.emoji.as_deref(), a.custom_emoji_id),
+                )
+            })
+            .collect::<Vec<_>>();
+        let placeholders = vec!["(?,?)"; keep.len()].join(",");
+        let sql = format!(
+            "UPDATE telegram_reaction_authors SET removed_at = CURRENT_TIMESTAMP
+              WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
+                AND (peer_id, reaction_key) NOT IN ({placeholders})",
+        );
+        let mut q = sqlx::query(AssertSqlSafe(sql))
+            .bind(conversation_id)
+            .bind(msg_id);
+        for (peer_id, key) in &keep {
+            q = q.bind(peer_id).bind(key);
+        }
+        q.execute(&mut *conn).await?;
+    }
+
+    Ok(())
+}
+
+async fn replace_telegram_entities(
+    conn: &mut MySqlConnection,
+    conversation_id: i64,
+    msg_id: i32,
+    entities: &[crate::telegram::map::Entity],
+    text_changed: bool,
+) -> Result<()> {
+    if entities.is_empty() {
+        if text_changed {
+            sqlx::query(
+                "UPDATE telegram_message_entities SET removed_at = CURRENT_TIMESTAMP
+                  WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL",
+            )
+            .bind(conversation_id)
+            .bind(msg_id)
+            .execute(&mut *conn)
+            .await?;
+        }
+        return Ok(());
+    }
+
+    for e in entities {
+        sqlx::query(
+            "INSERT INTO telegram_message_entities
+                (conversation_id, msg_id, kind, offset_utf16, length_utf16,
+                 url, user_id, language, document_id)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON DUPLICATE KEY UPDATE
+                url = VALUES(url), user_id = VALUES(user_id),
+                language = VALUES(language), document_id = VALUES(document_id),
+                removed_at = NULL",
+        )
+        .bind(conversation_id)
+        .bind(msg_id)
+        .bind(e.kind)
+        .bind(e.offset_utf16)
+        .bind(e.length_utf16)
+        .bind(e.url.as_deref())
+        .bind(e.user_id)
+        .bind(e.language.as_deref())
+        .bind(e.document_id)
+        .execute(&mut *conn)
+        .await?;
+    }
+
+    let placeholders = vec!["(?,?,?)"; entities.len()].join(",");
+    let sql = format!(
+        "UPDATE telegram_message_entities SET removed_at = CURRENT_TIMESTAMP
+          WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
+            AND (kind, offset_utf16, length_utf16) NOT IN ({placeholders})",
+    );
+    let mut q = sqlx::query(AssertSqlSafe(sql))
+        .bind(conversation_id)
+        .bind(msg_id);
+    for e in entities {
+        q = q.bind(e.kind).bind(e.offset_utf16).bind(e.length_utf16);
+    }
+    q.execute(&mut *conn).await?;
+
+    Ok(())
+}
+
+async fn record_telegram_call(
+    conn: &mut MySqlConnection,
+    conversation_id: i64,
+    msg_id: i32,
+    call: &crate::telegram::map::Call,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO telegram_calls
+            (conversation_id, msg_id, call_id, duration_s, reason, video)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+            duration_s = COALESCE(duration_s, VALUES(duration_s)),
+            reason = COALESCE(reason, VALUES(reason)),
+            video = VALUES(video)",
+    )
+    .bind(conversation_id)
+    .bind(msg_id)
+    .bind(call.call_id)
+    .bind(call.duration_s)
+    .bind(call.reason)
+    .bind(call.video)
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }

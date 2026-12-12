@@ -221,12 +221,7 @@ async fn dispatch(ctx: &Ctx, frame: &Value) -> Result<()> {
             );
         }
         Action::Edit(e) => {
-            ctx.db.upsert_conversation(&e.thread_id).await?;
-            let n = ctx.db.mark_edited(&e.sender, e.target_ts).await?;
-            if let Some(row) = ctx.db.insert_edit(&e).await? {
-                ctx.db.insert_text_styles(row, &e.styles).await?;
-                ctx.db.insert_mentions(row, &e.mentions).await?;
-            }
+            let n = ctx.db.store_edit(&e).await?;
             tracing::info!(
                 "edit flagged {n} original(s) + stored new version (sender={}, target={})",
                 e.sender,
@@ -234,8 +229,7 @@ async fn dispatch(ctx: &Ctx, frame: &Value) -> Result<()> {
             );
         }
         Action::Reaction(r) => {
-            ctx.db.upsert_conversation(&r.thread_id).await?;
-            ctx.db.insert_reaction(&r).await?;
+            ctx.db.store_reaction(&r).await?;
         }
         Action::Message(m) => {
             // A re-delivered frame is a duplicate: nothing to fetch or write.
