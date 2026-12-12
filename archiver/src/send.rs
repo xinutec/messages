@@ -169,6 +169,7 @@ pub async fn deliver(db: &Db, to: &Target<'_>, send: &SignalSend) -> Result<Sent
 
 /// The row: sent by this account, whose uuid the archive knows from the sync
 /// messages only its own devices send.
+// dev-lint: allow-sqlx the conversation is ensured before the message; a conversation alone is a valid state if the message write fails
 async fn archive(db: &Db, send: &SignalSend, ts: i64) -> anyhow::Result<()> {
     let Some(me) = db.own_uuid().await? else {
         anyhow::bail!("this account's own uuid is not known yet");

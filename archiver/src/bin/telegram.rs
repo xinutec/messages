@@ -348,6 +348,7 @@ async fn read_marks(db: &Db, id: i64, dialog: &grammers_client::peer::Dialog) ->
 /// history is unfinished. One `getDialogs` listing per call; listing per page
 /// draws `FLOOD_WAIT`. The peer is in hand here, so `ConvKind::from_peer` can
 /// tell a supergroup from a broadcast.
+// dev-lint: allow-sqlx the conversation is upserted before its read mark; a conversation without the mark is valid, and the next sweep records it
 async fn sweep(client: &Client, db: &Db, cfg: &Cfg) -> Result<Vec<(i64, PeerRef)>> {
     let mut dialogs = client.iter_dialogs();
     let mut pending = Vec::new();
@@ -1185,6 +1186,7 @@ async fn backfill(client: &Client, db: &Db, cfg: &Cfg, self_id: i64) -> Result<(
 
 /// Walk one conversation to the end of its history. `MessageIter` pages itself;
 /// progress is checkpointed every [`PAGE`] messages so a restart resumes.
+// dev-lint: allow-sqlx a page's progress checkpoint and the media walked past are each valid alone; a lost checkpoint re-walks the page
 async fn walk(
     client: &Client,
     db: &Db,
