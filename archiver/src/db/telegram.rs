@@ -38,8 +38,8 @@ impl Db {
     /// tell a supergroup from a broadcast, and the sweep, which can, set it.
     /// A message and everything it carries, in one transaction: its
     /// conversation, the row (or its edit), reaction counts and authors,
-    /// entities and the call. Retried on a deadlock, which the backfill and the
-    /// live stream can provoke on one message.
+    /// entities and the call. Retried on a conflict (see [`is_conflict`]), which
+    /// the backfill and the live stream can provoke on one message.
     pub async fn store_telegram(
         &self,
         row: &crate::telegram::map::Row,
@@ -50,9 +50,9 @@ impl Db {
         loop {
             tries += 1;
             match self.store_telegram_once(row, kind, sender_name).await {
-                Err(e) if tries < 4 && is_deadlock(&e) => {
+                Err(e) if tries < 4 && is_conflict(&e) => {
                     tracing::warn!(
-                        "telegram {}/{}: deadlock storing it, try {tries}",
+                        "telegram {}/{}: a conflict storing it, try {tries}",
                         row.conversation_id,
                         row.msg_id
                     );
@@ -668,12 +668,15 @@ pub enum TelegramDeleteScope {
     SharedSequence,
 }
 
-/// MariaDB's deadlock (1213, SQLSTATE 40001): the transaction was rolled back
-/// and may be run again.
-fn is_deadlock(e: &anyhow::Error) -> bool {
+/// A conflict MariaDB asks to be retried: a deadlock (1213), or a row changed
+/// since this transaction's snapshot read it (1020, under
+/// `innodb_snapshot_isolation`, on by default from 11.6). Either way the
+/// transaction was rolled back and may be run again.
+fn is_conflict(e: &anyhow::Error) -> bool {
     e.downcast_ref::<sqlx::Error>()
         .and_then(|e| e.as_database_error())
-        .is_some_and(|d| d.code().as_deref() == Some("40001"))
+        .and_then(|d| d.try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>())
+        .is_some_and(|d| matches!(d.number(), 1213 | 1020))
 }
 
 // A stored message's writes, on the caller's connection, so

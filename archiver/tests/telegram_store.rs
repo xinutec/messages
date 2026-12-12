@@ -1367,8 +1367,9 @@ async fn a_reaction_moving_the_edit_date_files_no_version() {
 }
 
 /// The backfill and the live stream store the same messages at once. A message
-/// and its parts are one transaction, so the two can deadlock; the store retries,
-/// and every message lands with its reactions and formatting.
+/// and its parts are one transaction, so the two conflict (a deadlock, or under
+/// snapshot isolation a row changed since it was read); the store retries, and
+/// every message lands with its reactions and formatting.
 #[tokio::test]
 async fn two_writers_storing_the_same_messages_both_land() {
     let Some((db, pool)) = connect().await else {
@@ -1401,7 +1402,7 @@ async fn two_writers_storing_the_same_messages_both_land() {
                 }];
                 db.store_telegram(&r, ConvKind::Dm, None)
                     .await
-                    .expect("a store lands, retried past a deadlock");
+                    .expect("a store lands, retried past a conflict");
             }
         }
     };
