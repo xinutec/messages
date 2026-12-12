@@ -229,6 +229,7 @@
         "NG_BUILD_MAX_WORKERS": "1"
       },
       "name": "frontend unit tests",
+      "report": "Ng",
       "timeout_s": 1800
     },
     {
