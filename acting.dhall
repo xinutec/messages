@@ -15,27 +15,27 @@ let Class = A.Class
 in  { ceilings =
         -- acts: each row names what it becomes (automation-model items 13-15)
         -- bootstrap: one-off imports and enrolments
-      { acts = 1
-      , bootstrap = 2
-      , by_design = 0
-      , observes = 0
-      , observer_checks = 0
-      }
+        { acts = 1
+        , bootstrap = 2
+        , by_design = 0
+        , observes = 0
+        , observer_checks = 0
+        }
     , subjects =
       [ subject "archiver/tools/check_known_truths.py" Class.OutOfScope ""
-          , subject
-              "archiver/tools/import_gchat.py"
-              Class.Acts
-              "writes the Google Chat archive into the signal database"
-          , subject
-              "archiver/tools/import_jsonl.py"
-              Class.Bootstrap
-              "imports one Signal export into the database, once per export"
-          , subject
-              "archiver/tools/reconcile_groups.py"
-              Class.Bootstrap
-              "a one-time merge of group threads keyed by masterKey"
-          , subject "scripts/gen-types.sh" Class.OutOfScope ""
-          , subject "scripts/setup-hooks.sh" Class.OutOfScope ""
+      , subject
+          "archiver/tools/import_gchat.py"
+          Class.Acts
+          "writes the Google Chat archive into the signal database"
+      , subject
+          "archiver/tools/import_jsonl.py"
+          Class.Bootstrap
+          "imports one Signal export into the database, once per export"
+      , subject
+          "archiver/tools/reconcile_groups.py"
+          Class.Bootstrap
+          "a one-time merge of group threads keyed by masterKey"
+      , subject "scripts/gen-types.sh" Class.OutOfScope ""
+      , subject "scripts/setup-hooks.sh" Class.OutOfScope ""
       ]
     }
