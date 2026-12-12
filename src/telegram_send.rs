@@ -21,7 +21,7 @@ pub async fn queue(
     conversation: &str,
     text: &str,
     reply_to: Option<i64>,
-) -> Result<Option<i64>> {
+) -> Result<Option<crate::ids::SendId>> {
     let Ok(id) = conversation.parse::<i64>() else {
         return Ok(None);
     };
@@ -44,5 +44,7 @@ pub async fn queue(
     if queued.rows_affected() != 1 {
         return Ok(None);
     }
-    Ok(Some(i64::try_from(queued.last_insert_id())?))
+    Ok(Some(crate::ids::SendId(i64::try_from(
+        queued.last_insert_id(),
+    )?)))
 }

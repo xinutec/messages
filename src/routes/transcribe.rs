@@ -55,15 +55,15 @@ pub async fn blob(
     let id: i64 = filename.parse().map_err(|_| AppError::NotFound)?;
     let (held, dir) = match archive::Origin::parse(&source) {
         Some(archive::Origin::Signal) => (
-            archive::signal::attachment_blob(&app.pool, id).await?,
+            archive::signal::attachment_blob(&app.pool, crate::ids::SignalAttachmentId(id)).await?,
             &app.cfg.attachments_dir,
         ),
         Some(archive::Origin::Gchat) => (
-            archive::gchat::attachment_blob(&app.pool, id).await?,
+            archive::gchat::attachment_blob(&app.pool, crate::ids::GchatAttachmentId(id)).await?,
             &app.cfg.attachments_dir,
         ),
         Some(archive::Origin::Telegram) => (
-            archive::telegram::media_blob(&app.pool, id).await?,
+            archive::telegram::media_blob(&app.pool, crate::ids::TgRowId(id)).await?,
             &app.cfg.telegram_media_dir,
         ),
         Some(archive::Origin::Irc) | None => return Err(AppError::NotFound),
@@ -87,7 +87,7 @@ pub async fn blob(
 pub async fn done(
     State(app): State<AppState>,
     headers: HeaderMap,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::TranscriptId>,
     body: Bytes,
 ) -> Result<StatusCode, AppError> {
     authorised(&app, &headers)?;

@@ -6,6 +6,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use signal_archiver::db::{SignalQuote, SignalSend};
+use signal_archiver::ids::SignalSendId;
 use signal_archiver::parse::ThreadId;
 use signal_archiver::send::{Outcome, outcome, recipient, request_body};
 
@@ -32,7 +33,7 @@ fn a_dm_goes_to_the_uuid_and_a_group_to_the_double_base64_of_its_id() {
 #[test]
 fn a_reply_carries_the_quote_signal_wants() {
     let send = SignalSend {
-        id: 1,
+        id: SignalSendId(1),
         thread: dm(),
         text: "yes".into(),
         quote: Some(SignalQuote {

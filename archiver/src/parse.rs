@@ -3,6 +3,7 @@
 //! No I/O: a `serde_json::Value` frame becomes a `Parsed` describing what to
 //! write, which `main.rs` executes.
 
+use crate::ids::{SignalCallId, SignalDeviceId};
 use serde_json::Value;
 
 /// Which kind of conversation a message belongs to.
@@ -347,13 +348,13 @@ impl ReceiptKind {
 /// One frame of a call's signalling, uninterpreted; see migration v38.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallEvent {
-    pub call_id: i64,
+    pub call_id: SignalCallId,
     /// The other party. A call has no thread of its own.
     pub peer: String,
     pub event: CallEventKind,
     /// `audio` or `video` on an offer; the hangup's reason on a hangup.
     pub detail: Option<String>,
-    pub device_id: Option<i64>,
+    pub device_id: Option<SignalDeviceId>,
     /// The envelope's timestamp, in milliseconds.
     pub event_ts: i64,
 }
@@ -748,11 +749,11 @@ pub fn parse_frame(frame: &Value) -> Parsed {
             && let Some(call_id) = int(body, "id")
         {
             return Parsed::only(Action::Call(CallEvent {
-                call_id,
+                call_id: SignalCallId(call_id),
                 peer,
                 event,
                 detail: body.get("type").and_then(Value::as_str).map(str::to_string),
-                device_id: int(body, "deviceId"),
+                device_id: int(body, "deviceId").map(SignalDeviceId),
                 event_ts,
             }));
         }

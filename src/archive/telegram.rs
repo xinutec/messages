@@ -7,6 +7,7 @@ use anyhow::{Result, bail};
 use sqlx::{AssertSqlSafe, MySqlPool, Row};
 
 use super::*;
+use crate::ids::{TgPeerId, TgRowId};
 
 pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>> {
     let mut out = Vec::new();
@@ -122,7 +123,7 @@ pub(super) async fn page(
     dir: PageDir,
 ) -> Result<Fetched> {
     // A non-numeric id matches nothing, as for any other origin.
-    let Ok(conversation_id) = conversation_id.parse::<i64>() else {
+    let Ok(conversation_id) = conversation_id.parse::<i64>().map(TgPeerId) else {
         return Ok(Fetched::new(Vec::new(), Vec::new(), dir));
     };
     let (cur_ts, cur_id) = (cursor.map(|(ts, _)| ts), cursor.map(|(_, id)| id));
@@ -143,15 +144,15 @@ pub(super) async fn page(
 
     let mut msgs = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
-    let mut replies: Vec<(i64, i32)> = Vec::new();
+    let mut replies: Vec<(ApiId, i32)> = Vec::new();
     let mut msg_index: HashMap<i32, usize> = HashMap::new();
     for r in rows {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let sent_at: i64 = r.try_get("sent_at")?;
         // A reply into another chat names a number that means nothing here; it
         // stays a reply, to a message this conversation does not hold.
         let elsewhere = r
-            .try_get::<Option<i64>, _>("reply_to_peer_id")?
+            .try_get::<Option<TgPeerId>, _>("reply_to_peer_id")?
             .is_some_and(|p| p != conversation_id);
         let reply_target: Option<i32> = r.try_get("reply_to_msg_id")?;
         if let Some(target) = reply_target.filter(|_| !elsewhere) {
@@ -167,7 +168,7 @@ pub(super) async fn page(
         // location explains it; otherwise it was edited before the archive saw it.
         let reworded: bool = r.try_get("reworded")?;
         let is_service = r.try_get::<String, _>("kind")? == "service";
-        keys.push((sent_at, id));
+        keys.push((sent_at, id.0));
         msgs.push(Message {
             reply_to: (elsewhere && reply_target.is_some()).then(ReplyTo::not_held),
             // Calls and service notices happened; nobody said them.
@@ -229,7 +230,7 @@ fn media_state_of(state: &str) -> (bool, Option<FetchState>) {
 /// holds. `available = false` is normal for large files not yet fetched.
 async fn attach_media(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msgs: &mut [Message],
     msg_index: &HashMap<i32, usize>,
     msg_ids: &[i32],
@@ -279,7 +280,7 @@ async fn attach_media(
 /// characters to draw, so its rows are left out.
 async fn attach_reactions(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msgs: &mut [Message],
     msg_index: &HashMap<i32, usize>,
     msg_ids: &[i32],
@@ -321,9 +322,9 @@ async fn attach_reactions(
 /// be taken.
 async fn attach_replies(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msgs: &mut [Message],
-    replies: &[(i64, i32)],
+    replies: &[(ApiId, i32)],
 ) -> Result<()> {
     if replies.is_empty() {
         return Ok(());
@@ -349,7 +350,7 @@ async fn attach_replies(
     .fetch_all(pool)
     .await?
     {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let sent_at: i64 = r.try_get("sent_at")?;
         let deleted: bool = r.try_get("deleted")?;
         // Composed as the page composes it, so a reply quotes what the call
@@ -360,7 +361,7 @@ async fn attach_replies(
             ReplyTo {
                 id: Some(id),
                 // The cursor in Telegram's seconds; `ts` in milliseconds.
-                cursor: Some(encode_cursor(sent_at, id)),
+                cursor: Some(encode_cursor(sent_at, id.0)),
                 ts: Some(s_to_ms(sent_at)),
                 sender: r.try_get("sender")?,
                 excerpt: if deleted {
@@ -388,7 +389,7 @@ async fn attach_replies(
 /// no conversation row), else by their id as text.
 async fn reactors(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msg_ids: &[i32],
 ) -> Result<HashMap<(i32, String), Vec<String>>> {
     let mut out: HashMap<(i32, String), Vec<String>> = HashMap::new();
@@ -432,7 +433,7 @@ async fn reactors(
 /// so this is a comparison. No mark leaves every message `None`.
 async fn attach_read(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msgs: &mut [Message],
     msg_index: &HashMap<i32, usize>,
 ) -> Result<()> {
@@ -467,7 +468,7 @@ async fn attach_read(
 /// old ones), ordered by offset for the reader's single pass.
 async fn attach_entities(
     pool: &MySqlPool,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     msgs: &mut [Message],
     msg_index: &HashMap<i32, usize>,
     msg_ids: &[i32],
@@ -516,7 +517,7 @@ pub(super) async fn attach_edits(
     let Ok(conversation_id) = conversation_id.parse::<i64>() else {
         return Ok(());
     };
-    let ids: Vec<i64> = msgs.iter().filter(|m| m.edited).map(|m| m.id).collect();
+    let ids: Vec<ApiId> = msgs.iter().filter(|m| m.edited).map(|m| m.id).collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -535,7 +536,7 @@ pub(super) async fn attach_edits(
         .await?;
     let mut by = by_row(msgs);
     for r in rows {
-        let Some(m) = by.get_mut(&r.try_get::<i64, _>("row_id")?) else {
+        let Some(m) = by.get_mut(&r.try_get::<ApiId, _>("row_id")?) else {
             continue;
         };
         // The original is dated by the message; later versions by the edit date
@@ -565,7 +566,7 @@ pub(super) async fn attach_edits(
 
 /// What the archive now holds for one Telegram message, for a reader polling a
 /// fetch it asked for: the fetch happens later, in another process.
-pub async fn media_state(pool: &MySqlPool, row_id: i64) -> Result<Option<MediaState>> {
+pub async fn media_state(pool: &MySqlPool, row_id: TgRowId) -> Result<Option<MediaState>> {
     let row: Option<(String, Option<String>)> = sqlx::query_as(
         "SELECT d.state, d.content_type
            FROM telegram_messages m
@@ -588,7 +589,7 @@ pub async fn media_state(pool: &MySqlPool, row_id: i64) -> Result<Option<MediaSt
 
 /// A reader asked for a Telegram file the archive has not fetched. Only
 /// `offered` and `failed` rows are queued. Returns whether anything changed.
-pub async fn request_media(pool: &MySqlPool, row_id: i64) -> Result<bool> {
+pub async fn request_media(pool: &MySqlPool, row_id: TgRowId) -> Result<bool> {
     let changed = sqlx::query(
         "UPDATE telegram_media d
            JOIN telegram_messages m
@@ -605,7 +606,10 @@ pub async fn request_media(pool: &MySqlPool, row_id: i64) -> Result<bool> {
 
 /// The bytes held for a Telegram message, by the message's API id. The join
 /// keeps a request inside the message's own conversation.
-pub async fn media_blob(pool: &MySqlPool, row_id: i64) -> Result<Option<(Option<String>, String)>> {
+pub async fn media_blob(
+    pool: &MySqlPool,
+    row_id: TgRowId,
+) -> Result<Option<(Option<String>, String)>> {
     let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT d.content_type, d.stored_name
            FROM telegram_messages m

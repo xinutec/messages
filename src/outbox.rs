@@ -4,6 +4,7 @@
 
 use std::time::Duration;
 
+use crate::ids::SendId;
 use anyhow::Result;
 use sqlx::MySqlPool;
 
@@ -50,7 +51,7 @@ pub enum Outcome {
 
 /// Wait for row `id` to be answered, withdrawing it if the feed never reached
 /// it.
-pub async fn wait(pool: &MySqlPool, outbox: Outbox, id: i64) -> Result<Outcome> {
+pub async fn wait(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Outcome> {
     wait_for(pool, outbox, id, WAIT).await
 }
 
@@ -58,7 +59,7 @@ pub async fn wait(pool: &MySqlPool, outbox: Outbox, id: i64) -> Result<Outcome> 
 pub async fn wait_for(
     pool: &MySqlPool,
     outbox: Outbox,
-    id: i64,
+    id: SendId,
     patience: Duration,
 ) -> Result<Outcome> {
     let deadline = tokio::time::Instant::now() + patience;
@@ -98,7 +99,7 @@ pub async fn wait_for(
 /// The answer for row `id`, or `None` while there is none. Telegram's note on a
 /// send says only that it is not archived; Signal's says who it missed, and its
 /// `archived` column says the rest.
-async fn answer(pool: &MySqlPool, outbox: Outbox, id: i64) -> Result<Option<Outcome>> {
+async fn answer(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Option<Outcome>> {
     let (state, note, archived): (String, Option<String>, Option<bool>) = match outbox {
         Outbox::Telegram => {
             sqlx::query_as(

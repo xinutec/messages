@@ -4,6 +4,7 @@
 //! stops this file compiling rather than leaving a stale mock.
 
 use grammers_tl_types as tl;
+use signal_archiver::ids::{TgDocumentId, TgMsgId, TgPeerId};
 use signal_archiver::telegram::map::{
     MediaKind, MsgKind, PeerSpace, Reaction, ReactionAuthor, Row, map_message, normalise_peer,
 };
@@ -73,14 +74,15 @@ fn dm() -> tl::types::Message {
 }
 
 fn mapped(m: tl::types::Message) -> Row {
-    map_message(&tl::enums::Message::Message(m), SELF_ID).expect("a text message is storable")
+    map_message(&tl::enums::Message::Message(m), TgPeerId(SELF_ID))
+        .expect("a text message is storable")
 }
 
 /// The same raw number in each space lands on three different conversations.
 #[test]
 fn one_raw_id_in_three_spaces_is_three_conversations() {
     let raw = 1234;
-    let ids: Vec<(i64, PeerSpace)> = [
+    let ids: Vec<(TgPeerId, PeerSpace)> = [
         tl::enums::Peer::User(tl::types::PeerUser { user_id: raw }),
         tl::enums::Peer::Chat(tl::types::PeerChat { chat_id: raw }),
         tl::enums::Peer::Channel(tl::types::PeerChannel { channel_id: raw }),
@@ -95,7 +97,7 @@ fn one_raw_id_in_three_spaces_is_three_conversations() {
         vec![PeerSpace::User, PeerSpace::Chat, PeerSpace::Channel]
     );
 
-    let mut folded: Vec<i64> = ids.iter().map(|(id, _)| *id).collect();
+    let mut folded: Vec<i64> = ids.iter().map(|(id, _)| id.0).collect();
     folded.sort_unstable();
     folded.dedup();
     assert_eq!(
@@ -124,11 +126,11 @@ fn no_channel_can_collide_with_a_basic_group() {
 #[test]
 fn a_dm_that_names_no_sender_is_attributed_by_direction() {
     let incoming = mapped(dm());
-    assert_eq!(incoming.sender_id, Some(THEM));
+    assert_eq!(incoming.sender_id, Some(TgPeerId(THEM)));
     assert!(!incoming.is_outgoing);
 
     let outgoing = mapped(tl::types::Message { out: true, ..dm() });
-    assert_eq!(outgoing.sender_id, Some(SELF_ID));
+    assert_eq!(outgoing.sender_id, Some(TgPeerId(SELF_ID)));
     assert!(outgoing.is_outgoing);
 }
 
@@ -152,7 +154,7 @@ fn a_named_sender_beats_the_inference() {
     };
     assert_eq!(
         mapped(in_a_dm).sender_id,
-        Some(THEM),
+        Some(TgPeerId(THEM)),
         "an outgoing DM that names someone else as sender is a forward-like case, \
          and the header is still what Telegram said"
     );
@@ -162,7 +164,7 @@ fn a_named_sender_beats_the_inference() {
         from_id: Some(user(THEM)),
         ..dm()
     };
-    assert_eq!(mapped(in_a_group).sender_id, Some(THEM));
+    assert_eq!(mapped(in_a_group).sender_id, Some(TgPeerId(THEM)));
 }
 
 #[test]
@@ -215,7 +217,7 @@ fn an_empty_message_is_not_a_row() {
         id: 9001,
         peer_id: Some(user(THEM)),
     });
-    assert!(map_message(&hole, SELF_ID).is_none());
+    assert!(map_message(&hole, TgPeerId(SELF_ID)).is_none());
 }
 
 #[test]
@@ -240,7 +242,7 @@ fn a_service_message_is_an_event_with_a_label() {
         reactions: None,
         ttl_period: None,
     });
-    let row = map_message(&joined, SELF_ID).expect("an event is worth a row");
+    let row = map_message(&joined, TgPeerId(SELF_ID)).expect("an event is worth a row");
     assert_eq!(row.kind, MsgKind::Service);
     assert_eq!(row.text.as_deref(), Some("added a member"));
 }
@@ -265,7 +267,7 @@ fn an_unknown_action_is_still_recorded() {
         reactions: None,
         ttl_period: None,
     });
-    let row = map_message(&odd, SELF_ID).expect("an unnamed action is still an event");
+    let row = map_message(&odd, TgPeerId(SELF_ID)).expect("an unnamed action is still an event");
     assert_eq!(row.kind, MsgKind::Service);
     assert_eq!(row.text.as_deref(), Some("an event"));
 }
@@ -313,7 +315,7 @@ fn a_custom_reaction_keeps_its_id_instead_of_an_emoji() {
             },
             Reaction {
                 emoji: None,
-                custom_emoji_id: Some(55555),
+                custom_emoji_id: Some(TgDocumentId(55555)),
                 cnt: 1,
                 chosen: false,
             },
@@ -365,7 +367,7 @@ fn a_story_reply_is_not_a_message_reply() {
         )),
         ..dm()
     };
-    assert_eq!(mapped(to_a_message).reply_to_msg_id, Some(8000));
+    assert_eq!(mapped(to_a_message).reply_to_msg_id, Some(TgMsgId(8000)));
 
     let to_a_story = tl::types::Message {
         reply_to: Some(tl::enums::MessageReplyHeader::MessageReplyStoryHeader(
@@ -616,7 +618,7 @@ fn a_reaction_carries_who_and_when() {
     assert_eq!(
         got.authors,
         vec![ReactionAuthor {
-            peer_id: THEM,
+            peer_id: TgPeerId(THEM),
             emoji: Some("❤".to_owned()),
             custom_emoji_id: None,
             reacted_at: 1_700_000_500,
@@ -666,7 +668,7 @@ fn an_unanswered_call_is_a_reason_without_a_duration() {
             duration: None,
         },
     ));
-    let row = map_message(&missed, SELF_ID).expect("a service message is storable");
+    let row = map_message(&missed, TgPeerId(SELF_ID)).expect("a service message is storable");
     assert_eq!(row.service_action, Some("phoneCall"));
     let call = row.call.expect("a phone call action carries a call");
     assert_eq!(call.reason, Some("missed"));
@@ -681,7 +683,7 @@ fn an_unanswered_call_is_a_reason_without_a_duration() {
             duration: Some(2_820),
         },
     ));
-    let call = map_message(&answered, SELF_ID)
+    let call = map_message(&answered, TgPeerId(SELF_ID))
         .expect("storable")
         .call
         .expect("a call");

@@ -1,6 +1,7 @@
 //! Unit tests for the frame parser. Run with `cargo test`.
 
 use serde_json::json;
+use signal_archiver::ids::{SignalCallId, SignalDeviceId};
 use signal_archiver::parse::{
     Action, Attachment, CallEvent, CallEventKind, Contact, Edit, LinkPreview, Mention, Message,
     Reaction, Receipt, ReceiptKind, TextStyle, ThreadId, ThreadKind, display_name_of, parse_frame,
@@ -417,7 +418,7 @@ fn a_call_arrives_as_the_frames_it_is_made_of() {
     assert_eq!(
         parse_frame(&offer).action,
         Action::Call(CallEvent {
-            call_id: 42,
+            call_id: SignalCallId(42),
             peer: "u1".into(),
             event: CallEventKind::Offer,
             detail: Some("audio_call".into()),
@@ -435,7 +436,11 @@ fn a_call_arrives_as_the_frames_it_is_made_of() {
     };
     assert_eq!(
         (c.call_id, c.event, c.device_id),
-        (42, CallEventKind::Hangup, Some(2))
+        (
+            SignalCallId(42),
+            CallEventKind::Hangup,
+            Some(SignalDeviceId(2))
+        )
     );
 
     let ice = json!({"envelope": {

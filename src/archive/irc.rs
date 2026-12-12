@@ -137,7 +137,7 @@ pub(super) async fn page(
     let mut msgs = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
     for r in rows {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let ts_s: i64 = r.try_get("ts_s")?;
         keys.push((ts_s, r.try_get("tie")?));
         let kind: String = r.try_get("kind")?;

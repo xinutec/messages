@@ -119,12 +119,12 @@ pub(super) async fn page(
         .await?;
 
     let mut msgs = Vec::with_capacity(rows.len());
-    let mut quoted: Vec<(i64, String)> = Vec::new();
+    let mut quoted: Vec<(ApiId, String)> = Vec::new();
     let mut keys = Vec::with_capacity(rows.len());
     for r in rows {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let ts_us: i64 = r.try_get("ts_us")?;
-        keys.push((ts_us, id));
+        keys.push((ts_us, id.0));
         if let Some(target) = r.try_get("reply_to_msg_id")? {
             quoted.push((id, target));
         }
@@ -147,7 +147,7 @@ pub(super) async fn page(
 }
 
 async fn attach_reactions(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
-    let ids: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+    let ids: Vec<ApiId> = msgs.iter().map(|m| m.id).collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -172,7 +172,7 @@ async fn attach_reactions(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> 
         .await?;
     let mut by = by_row(msgs);
     for r in rows {
-        let Some(m) = by.get_mut(&r.try_get::<i64, _>("message_id")?) else {
+        let Some(m) = by.get_mut(&r.try_get::<ApiId, _>("message_id")?) else {
             continue;
         };
         // Joined with 0x1f, since display names can contain commas.
@@ -199,7 +199,7 @@ async fn attach_replies(
     pool: &MySqlPool,
     group_id: &str,
     msgs: &mut [Message],
-    quoted: &[(i64, String)],
+    quoted: &[(ApiId, String)],
 ) -> Result<()> {
     if quoted.is_empty() {
         return Ok(());
@@ -215,7 +215,7 @@ async fn attach_replies(
     let q = bind_all(sqlx::query(AssertSqlSafe(sql)).bind(group_id), &targets);
     let mut found: HashMap<String, ReplyTo> = HashMap::new();
     for r in q.fetch_all(pool).await? {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let ts_us: i64 = r.try_get("ts_us")?;
         let body: Option<String> = r.try_get("body")?;
         found.insert(
@@ -223,7 +223,7 @@ async fn attach_replies(
             ReplyTo {
                 id: Some(id),
                 // The cursor is in Google Chat's microseconds; `ts` is milliseconds.
-                cursor: Some(encode_cursor(ts_us, id)),
+                cursor: Some(encode_cursor(ts_us, id.0)),
                 ts: Some(us_to_ms(ts_us)),
                 sender: r.try_get("sender")?,
                 excerpt: excerpt(body.as_deref()),
@@ -251,7 +251,7 @@ async fn attach_replies(
 /// Attachment ids are per origin, so each origin has its own serving route and
 /// the frontend picks by origin.
 async fn attach_attachments(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
-    let ids: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+    let ids: Vec<ApiId> = msgs.iter().map(|m| m.id).collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -266,7 +266,7 @@ async fn attach_attachments(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()
         .await?;
     let mut by = by_row(msgs);
     for r in rows {
-        let Some(m) = by.get_mut(&r.try_get::<i64, _>("message_id")?) else {
+        let Some(m) = by.get_mut(&r.try_get::<ApiId, _>("message_id")?) else {
             continue;
         };
         let stored_path: Option<String> = r.try_get("stored_path")?;
@@ -289,7 +289,7 @@ async fn attach_attachments(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()
 /// The bytes held for one Google Chat attachment.
 pub async fn attachment_blob(
     pool: &MySqlPool,
-    id: i64,
+    id: crate::ids::GchatAttachmentId,
 ) -> Result<Option<(Option<String>, String)>> {
     Ok(sqlx::query_as(
         "SELECT mime, stored_path FROM gchat_attachments

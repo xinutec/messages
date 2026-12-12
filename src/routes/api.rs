@@ -237,7 +237,7 @@ pub async fn gchat_attachment(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
     asked: HeaderMap,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::GchatAttachmentId>,
 ) -> Result<Response, AppError> {
     serve_found(
         archive::gchat::attachment_blob(&app.pool, id).await?,
@@ -253,7 +253,7 @@ pub async fn attachment(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
     asked: HeaderMap,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::SignalAttachmentId>,
 ) -> Result<Response, AppError> {
     serve_found(
         archive::signal::attachment_blob(&app.pool, id).await?,
@@ -269,7 +269,7 @@ pub async fn link_preview_image(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
     asked: HeaderMap,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::SignalPreviewId>,
 ) -> Result<Response, AppError> {
     serve_found(
         archive::signal::preview_image_blob(&app.pool, id).await?,
@@ -288,7 +288,7 @@ pub async fn telegram_media(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
     asked: HeaderMap,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::TgRowId>,
 ) -> Result<Response, AppError> {
     serve_found(
         archive::telegram::media_blob(&app.pool, id).await?,
@@ -306,7 +306,7 @@ pub async fn telegram_media(
 pub async fn telegram_media_state(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::TgRowId>,
 ) -> Result<Json<archive::MediaState>, AppError> {
     match archive::telegram::media_state(&app.pool, id).await? {
         Some(state) => Ok(Json(state)),
@@ -322,7 +322,7 @@ pub async fn telegram_media_state(
 pub async fn request_telegram_media(
     State(app): State<AppState>,
     AuthUser(_user): AuthUser,
-    Path(id): Path<i64>,
+    Path(id): Path<crate::ids::TgRowId>,
 ) -> Result<StatusCode, AppError> {
     if archive::telegram::request_media(&app.pool, id).await? {
         tracing::info!("telegram media {id} requested");

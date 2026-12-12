@@ -6,6 +6,7 @@ use anyhow::Result;
 use irclog::IrcLine;
 
 use super::{Db, INSERT_CHUNK};
+use crate::ids::IrcConversationId;
 
 impl Db {
     /// Ensure the conversation exists and return its id. `LAST_INSERT_ID(id)`
@@ -16,7 +17,7 @@ impl Db {
         target: &str,
         is_channel: bool,
         is_status: bool,
-    ) -> Result<u64> {
+    ) -> Result<IrcConversationId> {
         let res = sqlx::query(
             "INSERT INTO irc_conversations (network, target, is_channel, is_status)
              VALUES (?, ?, ?, ?)
@@ -29,7 +30,7 @@ impl Db {
         .bind(is_status)
         .execute(&self.pool)
         .await?;
-        Ok(res.last_insert_id())
+        Ok(IrcConversationId(res.last_insert_id()))
     }
 
     /// Insert a log file's lines, returning how many were new.
@@ -38,7 +39,7 @@ impl Db {
     /// import runs over a port-forward, where each round trip is expensive.
     pub async fn insert_irc_lines(
         &self,
-        conversation_id: u64,
+        conversation_id: IrcConversationId,
         source_tag: &str,
         file_date: &str,
         lines: &[IrcLine],
@@ -102,7 +103,7 @@ impl Db {
 
 /// `irc_conversations` ids already looked up, so a run upserts each once.
 #[derive(Default)]
-pub struct IrcConversations(std::collections::BTreeMap<(String, String), u64>);
+pub struct IrcConversations(std::collections::BTreeMap<(String, String), IrcConversationId>);
 
 impl IrcConversations {
     /// The conversation's id, creating it on first sight. `is_status` marks
@@ -113,7 +114,7 @@ impl IrcConversations {
         network: &str,
         target: &str,
         is_status: bool,
-    ) -> Result<u64> {
+    ) -> Result<IrcConversationId> {
         let key = (network.to_string(), target.to_string());
         if let Some(id) = self.0.get(&key) {
             return Ok(*id);

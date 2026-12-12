@@ -10,10 +10,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use irclog::{IrcLine, Kind};
 use signal_archiver::db::Db;
+use signal_archiver::ids::IrcConversationId;
 use sqlx::mysql::MySqlPoolOptions;
 use sqlx::{MySqlPool, Row};
 
-async fn stats(pool: &MySqlPool, conversation_id: u64) -> Option<(i64, String)> {
+async fn stats(pool: &MySqlPool, conversation_id: IrcConversationId) -> Option<(i64, String)> {
     let row = sqlx::query(
         "SELECT cnt, COALESCE(DATE_FORMAT(last_sent_at, '%Y-%m-%d %H:%i:%s'), '') AS last
            FROM irc_conversation_stats WHERE conversation_id = ?",

@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{AssertSqlSafe, MySqlPool};
 
 use crate::archive::Origin;
+use crate::ids::TranscriptId;
 
 /// How long a lease holds before the job is offered again: a transcription
 /// takes seconds, so this only matters when the runner died mid-job.
@@ -35,7 +36,7 @@ const CONFIDENT: f64 = 0.75;
 /// One job, as recall's runner reads it (`runner::client::Job`).
 #[derive(Serialize, Debug, PartialEq, Eq)]
 pub struct Job {
-    pub id: i64,
+    pub id: TranscriptId,
     pub kind: &'static str,
     /// The attachment's id within its origin.
     pub filename: String,
@@ -95,7 +96,7 @@ pub async fn lease(pool: &MySqlPool) -> Result<Option<Job>> {
     .await?
     .last_insert_id();
     Ok(Some(Job {
-        id: i64::try_from(job_id)?,
+        id: TranscriptId(i64::try_from(job_id)?),
         kind: "transcribe-segment",
         filename: id,
         source: origin,
@@ -160,7 +161,7 @@ pub fn words(heard: &Heard) -> Option<String> {
 }
 
 /// Record a job's outcome. `false` for a job this queue never handed out.
-pub async fn finish(pool: &MySqlPool, id: i64, done: &Finished) -> Result<bool> {
+pub async fn finish(pool: &MySqlPool, id: TranscriptId, done: &Finished) -> Result<bool> {
     let raw = done.result.as_ref().filter(|_| done.ok);
     let heard = raw
         .map(|r| serde_json::from_value::<Heard>(r.clone()))

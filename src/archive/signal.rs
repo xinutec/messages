@@ -94,7 +94,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
     .fetch_all(pool)
     .await?;
     let mut seen = std::collections::HashSet::new();
-    let mut bodies: HashMap<i64, String> = HashMap::new();
+    let mut bodies: HashMap<ApiId, String> = HashMap::new();
     let mut last_rows = Vec::new();
     for r in signal {
         let id: String = r.try_get("id")?;
@@ -106,7 +106,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
             bail!("conversations.type holds an unknown kind: {kind:?}");
         };
         let deleted: Option<bool> = r.try_get("last_deleted")?;
-        let last_id: Option<i64> = r.try_get("last_id")?;
+        let last_id: Option<ApiId> = r.try_get("last_id")?;
         let mut last = LastMessage::from_row(&r, deleted.unwrap_or(false))?;
         if let Some(l) = last.as_mut().filter(|l| l.text.is_none() && !l.deleted) {
             if let Some(event) = r.try_get::<Option<String>, _>("last_event")? {
@@ -215,7 +215,7 @@ pub(super) async fn page(
     let mut keys = Vec::with_capacity(rows.len());
     let mut quotes: Vec<Quote> = Vec::new();
     for r in rows {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let ts: i64 = r.try_get("ts")?;
         if let Some(target_ts) = r.try_get("quote_target_ts")? {
             quotes.push(Quote {
@@ -225,7 +225,7 @@ pub(super) async fn page(
                 text: r.try_get("quote_text")?,
             });
         }
-        keys.push((ts, id));
+        keys.push((ts, id.0));
         let body: Option<String> = r.try_get("body")?;
         let call = r.try_get::<Option<String>, _>("group_call_era")?.is_some() && body.is_none();
         let act = match r.try_get::<Option<String>, _>("event")?.as_deref() {
@@ -263,7 +263,7 @@ pub(super) async fn page(
 }
 
 async fn attach_attachments(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
-    let ids: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+    let ids: Vec<ApiId> = msgs.iter().map(|m| m.id).collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -277,7 +277,7 @@ async fn attach_attachments(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()
         .await?;
     let mut by = by_row(msgs);
     for r in rows {
-        let Some(m) = by.get_mut(&r.try_get::<i64, _>("message_id")?) else {
+        let Some(m) = by.get_mut(&r.try_get::<ApiId, _>("message_id")?) else {
             continue;
         };
         let stored_path: Option<String> = r.try_get("stored_path")?;
@@ -355,7 +355,7 @@ async fn attach_reactions(pool: &MySqlPool, thread_id: &str, msgs: &mut [Message
 /// A Signal quote: the target's timestamp, and its author and text as the quote
 /// carries them.
 struct Quote {
-    msg_id: i64,
+    msg_id: ApiId,
     target_ts: i64,
     author: Option<String>,
     text: Option<String>,
@@ -385,7 +385,7 @@ async fn attach_replies(
     let rows = bind_all(sqlx::query(AssertSqlSafe(sql)).bind(thread_id), &targets)
         .fetch_all(pool)
         .await?;
-    let mut bodies: HashMap<i64, String> = HashMap::new();
+    let mut bodies: HashMap<ApiId, String> = HashMap::new();
     for r in &rows {
         // A deleted target's words are withheld.
         if let (false, Some(body)) = (r.try_get("deleted")?, r.try_get("body")?) {
@@ -395,7 +395,7 @@ async fn attach_replies(
     with_names(pool, &mut bodies).await?;
     let mut found: HashMap<i64, ReplyTo> = HashMap::new();
     for r in &rows {
-        let id: i64 = r.try_get("id")?;
+        let id: ApiId = r.try_get("id")?;
         let ts: i64 = r.try_get("ts")?;
         if found.contains_key(&ts) {
             continue;
@@ -404,7 +404,7 @@ async fn attach_replies(
             ts,
             ReplyTo {
                 id: Some(id),
-                cursor: Some(encode_cursor(ts, id)),
+                cursor: Some(encode_cursor(ts, id.0)),
                 ts: Some(ts),
                 sender: Some(r.try_get("sender")?),
                 excerpt: excerpt(bodies.get(&id).map(String::as_str)),
@@ -438,7 +438,7 @@ pub(super) async fn attach_edits(
     pool: &MySqlPool,
     thread_id: &str,
     msgs: &mut [Message],
-) -> Result<HashMap<i64, i64>> {
+) -> Result<HashMap<ApiId, ApiId>> {
     let mut shown = HashMap::new();
     let originals: Vec<i64> = msgs.iter().filter(|m| m.edited).map(|m| m.ts).collect();
     if originals.is_empty() {
@@ -453,7 +453,7 @@ pub(super) async fn attach_edits(
         originals.len(),
     );
     // Each original's revisions, oldest first: (row, sent, text).
-    let mut revisions: HashMap<i64, Vec<(i64, i64, Option<String>)>> = HashMap::new();
+    let mut revisions: HashMap<i64, Vec<(ApiId, i64, Option<String>)>> = HashMap::new();
     for r in bind_all(sqlx::query(AssertSqlSafe(sql)).bind(thread_id), &originals)
         .fetch_all(pool)
         .await?
@@ -532,13 +532,13 @@ impl SignalStyle {
 pub(super) async fn attach_styles(
     pool: &MySqlPool,
     msgs: &mut [Message],
-    shown: &HashMap<i64, i64>,
+    shown: &HashMap<ApiId, ApiId>,
 ) -> Result<()> {
     let index = shown_rows(msgs, shown);
     if index.is_empty() {
         return Ok(());
     }
-    let rows: Vec<i64> = index.keys().copied().collect();
+    let rows: Vec<ApiId> = index.keys().copied().collect();
     let sql = in_list(
         "SELECT message_id, style, start_utf16, length_utf16 FROM signal_text_styles
           WHERE message_id IN ({in})
@@ -549,7 +549,7 @@ pub(super) async fn attach_styles(
         .fetch_all(pool)
         .await?
     {
-        let Some(&i) = index.get(&r.try_get::<i64, _>("message_id")?) else {
+        let Some(&i) = index.get(&r.try_get::<ApiId, _>("message_id")?) else {
             continue;
         };
         let style: String = r.try_get("style")?;
@@ -569,7 +569,7 @@ pub(super) async fn attach_styles(
 
 /// The row whose text each message on the page shows, to its index: its own,
 /// or for an edited one its newest revision (`shown`).
-fn shown_rows(msgs: &[Message], shown: &HashMap<i64, i64>) -> HashMap<i64, usize> {
+fn shown_rows(msgs: &[Message], shown: &HashMap<ApiId, ApiId>) -> HashMap<ApiId, usize> {
     msgs.iter()
         .enumerate()
         .map(|(i, m)| (shown.get(&m.id).copied().unwrap_or(m.id), i))
@@ -586,8 +586,8 @@ struct Named {
 
 /// The mentions in each of these rows' bodies, last first, so naming one
 /// leaves the offsets of those before it alone.
-async fn mentions_in(pool: &MySqlPool, rows: &[i64]) -> Result<HashMap<i64, Vec<Named>>> {
-    let mut out: HashMap<i64, Vec<Named>> = HashMap::new();
+async fn mentions_in(pool: &MySqlPool, rows: &[ApiId]) -> Result<HashMap<ApiId, Vec<Named>>> {
+    let mut out: HashMap<ApiId, Vec<Named>> = HashMap::new();
     if rows.is_empty() {
         return Ok(out);
     }
@@ -622,10 +622,10 @@ async fn mentions_in(pool: &MySqlPool, rows: &[i64]) -> Result<HashMap<i64, Vec<
 pub(super) async fn attach_mentions(
     pool: &MySqlPool,
     msgs: &mut [Message],
-    shown: &HashMap<i64, i64>,
+    shown: &HashMap<ApiId, ApiId>,
 ) -> Result<()> {
     let index = shown_rows(msgs, shown);
-    let rows: Vec<i64> = index.keys().copied().collect();
+    let rows: Vec<ApiId> = index.keys().copied().collect();
     let mentions = mentions_in(pool, &rows).await?;
     for (row, i) in index {
         let m = &mut msgs[i];
@@ -654,8 +654,8 @@ pub(super) async fn attach_mentions(
 
 /// Each body with its mentions named, for text shown without runs: a quote's
 /// excerpt, a search hit. Keyed by message row.
-async fn with_names(pool: &MySqlPool, bodies: &mut HashMap<i64, String>) -> Result<()> {
-    let rows: Vec<i64> = bodies.keys().copied().collect();
+async fn with_names(pool: &MySqlPool, bodies: &mut HashMap<ApiId, String>) -> Result<()> {
+    let rows: Vec<ApiId> = bodies.keys().copied().collect();
     for (row, mentions) in mentions_in(pool, &rows).await? {
         if let Some(body) = bodies.get_mut(&row) {
             for x in &mentions {
@@ -694,7 +694,7 @@ fn byte_at(s: &str, at: i64) -> Option<usize> {
 
 /// Link previews for this page's Signal messages, in the order sent.
 pub(super) async fn attach_previews(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
-    let ids: Vec<i64> = msgs.iter().map(|m| m.id).collect();
+    let ids: Vec<ApiId> = msgs.iter().map(|m| m.id).collect();
     if ids.is_empty() {
         return Ok(());
     }
@@ -710,7 +710,7 @@ pub(super) async fn attach_previews(pool: &MySqlPool, msgs: &mut [Message]) -> R
         .await?;
     let mut by = by_row(msgs);
     for r in rows {
-        let Some(m) = by.get_mut(&r.try_get::<i64, _>("message_id")?) else {
+        let Some(m) = by.get_mut(&r.try_get::<ApiId, _>("message_id")?) else {
             continue;
         };
         let id: i64 = r.try_get("id")?;
@@ -733,7 +733,7 @@ pub(super) async fn attach_previews(pool: &MySqlPool, msgs: &mut [Message]) -> R
 /// A message with no receipt is `Sent` only if it postdates the first receipt
 /// ever captured; before that, the archive cannot say.
 async fn attach_read(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
-    let ids: Vec<i64> = msgs
+    let ids: Vec<ApiId> = msgs
         .iter()
         .filter(|m| m.is_outgoing)
         .map(|m| m.id)
@@ -761,7 +761,7 @@ async fn attach_read(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
         .await?;
     let mut by = by_row(msgs);
     for row in rows {
-        let Some(m) = by.get_mut(&row.try_get::<i64, _>("id")?) else {
+        let Some(m) = by.get_mut(&row.try_get::<ApiId, _>("id")?) else {
             continue;
         };
         let kind: String = row.try_get("kind")?;
@@ -807,7 +807,7 @@ async fn attach_read(pool: &MySqlPool, msgs: &mut [Message]) -> Result<()> {
 /// Stored location and content type of a Signal attachment's bytes, if held.
 pub async fn attachment_blob(
     pool: &MySqlPool,
-    id: i64,
+    id: crate::ids::SignalAttachmentId,
 ) -> Result<Option<(Option<String>, String)>> {
     Ok(sqlx::query_as(
         "SELECT content_type, stored_path FROM attachments WHERE id = ? AND stored_path IS NOT NULL",
@@ -820,7 +820,7 @@ pub async fn attachment_blob(
 /// A link preview's stored picture: its content type and where it was stored.
 pub async fn preview_image_blob(
     pool: &MySqlPool,
-    id: i64,
+    id: crate::ids::SignalPreviewId,
 ) -> Result<Option<(Option<String>, String)>> {
     Ok(sqlx::query_as(
         "SELECT image_content_type, image_path FROM signal_link_previews
@@ -887,7 +887,7 @@ pub(super) async fn search(
             continue;
         }
         let ts: i64 = r.try_get("ts")?;
-        matched.push(r.try_get::<i64, _>("row_id")?);
+        matched.push(r.try_get::<ApiId, _>("row_id")?);
         hits.push(SearchHit {
             origin: Origin::Signal,
             conversation_id: r.try_get("cid")?,
@@ -900,7 +900,7 @@ pub(super) async fn search(
             cursor: encode_cursor(ts, id),
         });
     }
-    let mut bodies: HashMap<i64, String> = matched
+    let mut bodies: HashMap<ApiId, String> = matched
         .iter()
         .zip(&hits)
         .map(|(row, h)| (*row, h.snippet.clone()))

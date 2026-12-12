@@ -13,6 +13,7 @@ use anyhow::Result;
 use serde::Serialize;
 use std::collections::HashMap;
 
+use crate::ids::ApiId;
 use sqlx::{MySqlPool, Row};
 
 pub mod gchat;
@@ -161,11 +162,11 @@ pub fn escape_like(q: &str) -> String {
     )
 }
 
-/// Opaque pagination cursor: the native `(ts, id)` of a page's end row. The id
-/// breaks ties between rows sharing a timestamp, and the native unit keeps Google
-/// Chat's microseconds apart.
-pub fn encode_cursor(native_ts: i64, id: i64) -> String {
-    format!("{native_ts}_{id}")
+/// Opaque pagination cursor: the native `(ts, tie)` of a page's end row. `tie`
+/// orders rows sharing a timestamp: the row's id, IRC's line order, or 0 for a
+/// day's start. The native unit keeps Google Chat's microseconds apart.
+pub fn encode_cursor(native_ts: i64, tie: i64) -> String {
+    format!("{native_ts}_{tie}")
 }
 
 pub fn parse_cursor(s: &str) -> Option<(i64, i64)> {
@@ -174,12 +175,12 @@ pub fn parse_cursor(s: &str) -> Option<(i64, i64)> {
 }
 
 // The API's row ids are text: the frontend keys on them as strings.
-fn as_text<S: serde::Serializer>(id: &i64, s: S) -> std::result::Result<S::Ok, S::Error> {
+fn as_text<S: serde::Serializer>(id: &ApiId, s: S) -> std::result::Result<S::Ok, S::Error> {
     s.collect_str(id)
 }
 
 fn opt_as_text<S: serde::Serializer>(
-    id: &Option<i64>,
+    id: &Option<ApiId>,
     s: S,
 ) -> std::result::Result<S::Ok, S::Error> {
     match id {
@@ -210,7 +211,7 @@ where
 }
 
 /// A page's messages by row id, for hanging what a second query found on them.
-fn by_row(msgs: &mut [Message]) -> HashMap<i64, &mut Message> {
+fn by_row(msgs: &mut [Message]) -> HashMap<ApiId, &mut Message> {
     msgs.iter_mut().map(|m| (m.id, m)).collect()
 }
 
@@ -381,7 +382,7 @@ pub struct MediaState {
 pub struct Attachment {
     #[serde(serialize_with = "as_text")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub id: i64,
+    pub id: ApiId,
     pub content_type: Option<String>,
     pub file_name: Option<String>,
     #[cfg_attr(feature = "ts", ts(type = "number | null"))]
@@ -448,7 +449,7 @@ pub struct ReplyTo {
     /// The target's API id, or `None` when the archive does not hold it.
     #[serde(serialize_with = "opt_as_text")]
     #[cfg_attr(feature = "ts", ts(type = "string | null"))]
-    pub id: Option<i64>,
+    pub id: Option<ApiId>,
     /// Cursor for `?at`, landing on the target. `None` exactly when `id` is.
     pub cursor: Option<String>,
     /// Epoch milliseconds of the message replied to, when known.
@@ -467,7 +468,7 @@ pub struct ReplyTo {
 pub struct Message {
     #[serde(serialize_with = "as_text")]
     #[cfg_attr(feature = "ts", ts(type = "string"))]
-    pub id: i64,
+    pub id: ApiId,
     /// Epoch milliseconds.
     #[cfg_attr(feature = "ts", ts(type = "number"))]
     pub ts: i64,
@@ -513,7 +514,7 @@ impl Message {
     /// A message with nothing attached yet; each origin's page fills in the rest.
     /// `key` is the sender's permanent id, where the origin has one.
     fn bare(
-        id: i64,
+        id: ApiId,
         ts: i64,
         sender: String,
         key: Option<String>,

@@ -17,6 +17,8 @@ use grammers_session::{BoxFuture, Session, SessionData};
 use serde::{Deserialize, Serialize};
 use sqlx::mysql::MySqlPool;
 
+use crate::ids::TgPeerId;
+
 /// The session as one JSON document. Not `SessionData` itself, which does not
 /// derive `Serialize` and keys its peers by an id JSON cannot use as a key.
 #[derive(Serialize, Deserialize)]
@@ -147,10 +149,11 @@ impl DbSession {
 
     /// The logged-in account's own user id, which `map::map_message` needs to
     /// attribute a DM that names no sender.
-    pub fn self_id(&self) -> Result<Option<i64>> {
+    pub fn self_id(&self) -> Result<Option<TgPeerId>> {
         let data = self.data().map_err(anyhow::Error::new)?;
         Ok(find_self(&data).and_then(|p| match p {
-            PeerInfo::User { id, .. } => Some(*id),
+            // A user, whose bare id is already its normalised peer id.
+            PeerInfo::User { id, .. } => Some(TgPeerId(*id)),
             _ => None,
         }))
     }
@@ -186,6 +189,7 @@ impl Session for DbSession {
         Ok(self.data()?.home_dc)
     }
 
+    // dev-lint: allow-bare-integer-id grammers' Session trait fixes the signature; a datacenter number
     fn set_home_dc_id(&self, dc_id: i32) -> BoxFuture<'_, Result<(), SessionError>> {
         Box::pin(async move {
             self.data()?.home_dc = dc_id;
@@ -194,6 +198,7 @@ impl Session for DbSession {
         })
     }
 
+    // dev-lint: allow-bare-integer-id grammers' Session trait fixes the signature; a datacenter number
     fn dc_option(&self, dc_id: i32) -> Result<Option<DcOption>, SessionError> {
         Ok(self.data()?.dc_options.get(&dc_id).cloned())
     }

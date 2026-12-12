@@ -20,7 +20,7 @@ pub async fn queue(
     thread: &str,
     text: &str,
     reply_to: Option<i64>,
-) -> Result<Option<i64>> {
+) -> Result<Option<crate::ids::SendId>> {
     // Not a thread key at all: no conversation to look for.
     if !(thread.starts_with("dm:") || thread.starts_with("group:")) {
         return Ok(None);
@@ -44,5 +44,7 @@ pub async fn queue(
     if queued.rows_affected() != 1 {
         return Ok(None);
     }
-    Ok(Some(i64::try_from(queued.last_insert_id())?))
+    Ok(Some(crate::ids::SendId(i64::try_from(
+        queued.last_insert_id(),
+    )?)))
 }

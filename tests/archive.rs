@@ -98,6 +98,7 @@ use sqlx::mysql::MySqlPoolOptions;
 use sqlx::{AssertSqlSafe, MySqlPool};
 
 use messages::config::Config;
+use messages::ids::{ApiId, SendId, SignalAttachmentId, SignalPreviewId, TgRowId, TranscriptId};
 use messages::irc_send::IrcSender;
 use messages::state::AppState;
 
@@ -737,7 +738,7 @@ async fn signal_attachments_available_flag_and_blob_lookup() {
 
     let (img_id, pdf_id) = (img.id, pdf.id);
     assert_eq!(
-        archive::signal::attachment_blob(&pool, img_id)
+        archive::signal::attachment_blob(&pool, SignalAttachmentId(img_id.0))
             .await
             .unwrap(),
         Some((
@@ -746,7 +747,7 @@ async fn signal_attachments_available_flag_and_blob_lookup() {
         )),
     );
     assert_eq!(
-        archive::signal::attachment_blob(&pool, pdf_id)
+        archive::signal::attachment_blob(&pool, SignalAttachmentId(pdf_id.0))
             .await
             .unwrap(),
         None
@@ -848,7 +849,7 @@ async fn a_signal_edit_is_found_as_the_message_it_edits() {
     assert_eq!(hits.len(), 1);
     assert_eq!(
         parse_cursor(&hits[0].cursor),
-        Some((3000, edited.id)),
+        Some((3000, edited.id.0)),
         "the hit lands on the message as the thread shows it"
     );
     assert_eq!(hits[0].ts, 3000);
@@ -1147,7 +1148,7 @@ async fn a_sent_message_and_its_later_import_are_one_row() {
         .unwrap();
     let added = importer
         .insert_irc_lines(
-            u64::try_from(carol).unwrap(),
+            signal_archiver::ids::IrcConversationId(u64::try_from(carol).unwrap()),
             &sent.tag,
             &line.file_date,
             &[irclog::IrcLine::from_entry(
@@ -1458,7 +1459,7 @@ async fn paging_forward_mirrors_reading_the_whole_conversation() {
             .await
             .unwrap();
         // By id: `dm:tie`'s timestamps are all equal.
-        let all: Vec<i64> = whole.messages.iter().map(|m| m.id).collect();
+        let all: Vec<ApiId> = whole.messages.iter().map(|m| m.id).collect();
         assert!(all.len() >= 2, "{origin:?}: fixture too small to page");
 
         // The oldest row starts the walk, so it is seeded by hand.
@@ -2170,12 +2171,12 @@ async fn requesting_media_queues_only_what_is_not_held() {
 
     let video = id_of("third go");
     assert!(
-        archive::telegram::request_media(&pool, video)
+        archive::telegram::request_media(&pool, TgRowId(video.0))
             .await
             .unwrap()
     );
     assert!(
-        !archive::telegram::request_media(&pool, video)
+        !archive::telegram::request_media(&pool, TgRowId(video.0))
             .await
             .unwrap(),
         "a second tap must not re-queue it"
@@ -2197,7 +2198,7 @@ async fn requesting_media_queues_only_what_is_not_held() {
 
     let photo = id_of("forget it");
     assert!(
-        !archive::telegram::request_media(&pool, photo)
+        !archive::telegram::request_media(&pool, TgRowId(photo.0))
             .await
             .unwrap(),
         "a stored file must not be re-queued"
@@ -2232,7 +2233,7 @@ async fn a_signal_quote_resolves_withholds_a_deletion_and_survives_a_miss() {
     // The id and the cursor come together.
     let id = r.id.expect("held → an id to go to");
     let cursor = r.cursor.as_deref().expect("held → a cursor to land on");
-    assert_eq!(parse_cursor(cursor), Some((1000, id)));
+    assert_eq!(parse_cursor(cursor), Some((1000, id.0)));
 
     // The target is deleted, so its words are withheld.
     let r = by_ts(3000).reply_to.as_ref().expect("3000 quotes 4000");
@@ -3013,7 +3014,7 @@ async fn a_signal_preview_offers_its_picture_once_stored() {
     assert_eq!(image(5), None, "named, not stored yet");
     let id: i64 = image(4).expect("stored").parse().unwrap();
     assert_eq!(
-        archive::signal::preview_image_blob(&pool, id)
+        archive::signal::preview_image_blob(&pool, SignalPreviewId(id))
             .await
             .unwrap(),
         Some((
@@ -3361,7 +3362,7 @@ async fn a_voice_message_is_leased_once_and_its_words_shown() {
     );
     // A job this queue never handed out.
     assert!(
-        !messages::transcribe::finish(&pool, 999_999, &heard)
+        !messages::transcribe::finish(&pool, TranscriptId(999_999), &heard)
             .await
             .unwrap()
     );
@@ -3622,7 +3623,7 @@ async fn a_signal_send_reports_the_ingesters_answer() {
     use messages::outbox::{Outbox, Outcome, wait_for};
     use messages::signal_send::queue;
     let patience = std::time::Duration::from_millis(600);
-    let answer = async |row: i64, archived: bool, note: Option<&str>| {
+    let answer = async |row: SendId, archived: bool, note: Option<&str>| {
         sqlx::query("UPDATE signal_outbox SET state = 'sent', archived = ?, note = ? WHERE id = ?")
             .bind(archived)
             .bind(note)
@@ -3710,7 +3711,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     use messages::outbox::{Outbox, Outcome, wait_for};
     use messages::telegram_send::queue;
     let patience = std::time::Duration::from_millis(600);
-    async fn answer(pool: &MySqlPool, row: i64, state: &str, note: Option<&str>) {
+    async fn answer(pool: &MySqlPool, row: SendId, state: &str, note: Option<&str>) {
         sqlx::query("UPDATE telegram_outbox SET state = ?, note = ? WHERE id = ?")
             .bind(state)
             .bind(note)
@@ -3975,7 +3976,7 @@ async fn a_signal_group_call_shows_once_as_its_first_update() {
         .await
         .unwrap();
     assert_eq!(ts_of(&before), [31_000, 32_000]);
-    let first = Some((31_000, page.messages[0].id));
+    let first = Some((31_000, page.messages[0].id.0));
     for dir in [PageDir::Newer, PageDir::AtAndNewer] {
         let on = archive::messages_page(&pool, Origin::Signal, thread, first, 50, dir)
             .await

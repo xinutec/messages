@@ -52,6 +52,7 @@ use grammers_mtsender::SenderPool;
 use signal_archiver::db::{
     Db, TelegramDeleteScope, TelegramMediaState, TelegramReadDirection, TelegramStored,
 };
+use signal_archiver::ids::{TgMsgId, TgPeerId};
 use signal_archiver::telegram::map::{self, Row};
 use signal_archiver::telegram::session::DbSession;
 use signal_archiver::telegram::{ConvKind, peer_name};
@@ -98,6 +99,7 @@ const OUTBOX_FRESH_SECS: i64 = 60;
 
 #[derive(Clone)]
 struct Cfg {
+    // dev-lint: allow-bare-integer-id Telegram's number for this app's registration, which grammers takes as i32
     api_id: i32,
     api_hash: String,
     /// Where fetched media is written; the viewer mounts it read-only.
@@ -317,7 +319,8 @@ async fn archive(
 
 /// A bare `channel_id` normalised like every other peer, so a supergroup's read
 /// marks share its messages' id.
-fn channel_peer(channel_id: i64) -> i64 {
+// dev-lint: allow-bare-integer-id TL's bare channel number, which this marks into a peer id
+fn channel_peer(channel_id: i64) -> TgPeerId {
     map::normalise_peer(&grammers_tl_types::enums::Peer::Channel(
         grammers_tl_types::types::PeerChannel { channel_id },
     ))
@@ -325,14 +328,14 @@ fn channel_peer(channel_id: i64) -> i64 {
 }
 
 /// Both read marks a dialog carries, stored if either has moved.
-async fn read_marks(db: &Db, id: i64, dialog: &grammers_client::peer::Dialog) -> Result<()> {
+async fn read_marks(db: &Db, id: TgPeerId, dialog: &grammers_client::peer::Dialog) -> Result<()> {
     let (inbox, outbox) = match &dialog.raw {
         grammers_tl_types::enums::Dialog::Dialog(d) => (d.read_inbox_max_id, d.read_outbox_max_id),
         grammers_tl_types::enums::Dialog::Folder(_) => return Ok(()),
     };
     for (direction, max_id) in [
-        (TelegramReadDirection::Inbox, inbox),
-        (TelegramReadDirection::Outbox, outbox),
+        (TelegramReadDirection::Inbox, TgMsgId(inbox)),
+        (TelegramReadDirection::Outbox, TgMsgId(outbox)),
     ] {
         if db.record_telegram_read_mark(id, direction, max_id).await? {
             tracing::info!(
@@ -349,12 +352,12 @@ async fn read_marks(db: &Db, id: i64, dialog: &grammers_client::peer::Dialog) ->
 /// draws `FLOOD_WAIT`. The peer is in hand here, so `ConvKind::from_peer` can
 /// tell a supergroup from a broadcast.
 // dev-lint: allow-sqlx the conversation is upserted before its read mark; a conversation without the mark is valid, and the next sweep records it
-async fn sweep(client: &Client, db: &Db, cfg: &Cfg) -> Result<Vec<(i64, PeerRef)>> {
+async fn sweep(client: &Client, db: &Db, cfg: &Cfg) -> Result<Vec<(TgPeerId, PeerRef)>> {
     let mut dialogs = client.iter_dialogs();
     let mut pending = Vec::new();
     while let Some(dialog) = dialogs.next().await.context("listing dialogs")? {
         let peer = dialog.peer();
-        let Some(id) = peer.id().bot_api_dialog_id() else {
+        let Some(id) = peer.id().bot_api_dialog_id().map(TgPeerId) else {
             // The self-user sentinel.
             continue;
         };
@@ -403,7 +406,7 @@ impl Names {
     ///
     /// `resolve_peer` on the sentinel fails with `Dropped`: the request succeeds,
     /// but the result is looked up under the sentinel rather than the real id.
-    async fn learn_self(&self, client: &Client, self_id: i64) {
+    async fn learn_self(&self, client: &Client, self_id: TgPeerId) {
         let name = match client.get_me().await {
             Ok(me) => me.full_name(),
             // Not fatal; enrichment fills the name on a later delivery.
@@ -420,7 +423,7 @@ impl Names {
         }
         let mut cache = self.0.lock().await;
         cache.insert(PeerId::self_user(), name.clone());
-        if let Some(id) = PeerId::user(self_id) {
+        if let Some(id) = PeerId::user(self_id.0) {
             cache.insert(id, name);
         }
     }
@@ -469,7 +472,7 @@ const RECAPTURE_PAGE: u32 = 100;
 ///
 /// Run with the feed scaled to zero: two clients on one session would both write
 /// the update state.
-async fn recapture(client: &Client, db: &Db, self_id: i64) -> Result<()> {
+async fn recapture(client: &Client, db: &Db, self_id: TgPeerId) -> Result<()> {
     let names = Names::default();
     names.learn_self(client, self_id).await;
 
@@ -477,7 +480,7 @@ async fn recapture(client: &Client, db: &Db, self_id: i64) -> Result<()> {
     let mut dialogs = client.iter_dialogs();
     while let Some(dialog) = dialogs.next().await.context("listing dialogs")? {
         let peer = dialog.peer();
-        let Some(id) = peer.id().bot_api_dialog_id() else {
+        let Some(id) = peer.id().bot_api_dialog_id().map(TgPeerId) else {
             continue;
         };
         match peer.to_ref().await {
@@ -498,8 +501,9 @@ async fn recapture(client: &Client, db: &Db, self_id: i64) -> Result<()> {
             let Some(&last) = ids.last() else {
                 break;
             };
+            let raw: Vec<i32> = ids.iter().map(|id| id.0).collect();
             let fetched = client
-                .get_messages_by_id(peer_ref, &ids)
+                .get_messages_by_id(peer_ref, &raw)
                 .await
                 .with_context(|| format!("re-reading {} ids from {conversation_id}", ids.len()))?;
             let mut present = 0u64;
@@ -713,7 +717,7 @@ async fn follow(
     client: &Client,
     db: &Db,
     cfg: &Cfg,
-    self_id: i64,
+    self_id: TgPeerId,
     updates: tokio::sync::mpsc::UnboundedReceiver<UpdatesLike>,
 ) -> Result<()> {
     // `catch_up` replays what arrived while the pod was down. grammers drops
@@ -747,7 +751,7 @@ async fn apply(
     db: &Db,
     cfg: &Cfg,
     names: &Names,
-    self_id: i64,
+    self_id: TgPeerId,
     update: &Update,
 ) -> Result<()> {
     match update {
@@ -779,22 +783,22 @@ async fn apply(
                 Tl::ReadHistoryInbox(u) => (
                     map::normalise_peer(&u.peer).0,
                     TelegramReadDirection::Inbox,
-                    u.max_id,
+                    TgMsgId(u.max_id),
                 ),
                 Tl::ReadHistoryOutbox(u) => (
                     map::normalise_peer(&u.peer).0,
                     TelegramReadDirection::Outbox,
-                    u.max_id,
+                    TgMsgId(u.max_id),
                 ),
                 Tl::ReadChannelInbox(u) => (
                     channel_peer(u.channel_id),
                     TelegramReadDirection::Inbox,
-                    u.max_id,
+                    TgMsgId(u.max_id),
                 ),
                 Tl::ReadChannelOutbox(u) => (
                     channel_peer(u.channel_id),
                     TelegramReadDirection::Outbox,
-                    u.max_id,
+                    TgMsgId(u.max_id),
                 ),
                 _ => return Ok(()),
             };
@@ -816,7 +820,7 @@ async fn apply(
 /// Store one wire message and whatever came with it.
 async fn store(
     db: &Db,
-    self_id: i64,
+    self_id: TgPeerId,
     raw: &grammers_tl_types::enums::Message,
     sender_name: Option<String>,
 ) -> Result<TelegramStored> {
@@ -846,12 +850,12 @@ async fn fetch_media(
     db: &Db,
     cfg: &Cfg,
     message: &grammers_client::message::Message,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
 ) -> Result<()> {
     let Some(media) = message.media() else {
         return Ok(());
     };
-    let msg_id = message.id();
+    let msg_id = TgMsgId(message.id());
     if db.telegram_media_known(conversation_id, msg_id).await? {
         return Ok(());
     }
@@ -919,9 +923,9 @@ async fn download_to(message: &grammers_client::message::Message, path: &Path) -
 
 /// The session's reference for a conversation, by the Bot-API dialog id the
 /// archive stores.
-async fn peer_ref_of(session: &DbSession, id: i64) -> Result<PeerRef> {
+async fn peer_ref_of(session: &DbSession, id: TgPeerId) -> Result<PeerRef> {
     let peer_id =
-        PeerId::from_bot_api_dialog_id(id).with_context(|| format!("{id} is not a dialog id"))?;
+        PeerId::from_bot_api_dialog_id(id.0).with_context(|| format!("{id} is not a dialog id"))?;
     session
         .peer_ref(peer_id)
         .await
@@ -931,7 +935,11 @@ async fn peer_ref_of(session: &DbSession, id: i64) -> Result<PeerRef> {
 
 /// Where a message's media is stored: its `stored_name`, and the path under
 /// `TELEGRAM_MEDIA_DIR`. `msg_id` is unique only within a conversation.
-fn media_file(cfg: &Cfg, conversation_id: i64, msg_id: i32) -> (String, std::path::PathBuf) {
+fn media_file(
+    cfg: &Cfg,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
+) -> (String, std::path::PathBuf) {
     let name = format!("{conversation_id}_{msg_id}");
     let path = std::path::Path::new(&cfg.media_dir).join(&name);
     (name, path)
@@ -995,13 +1003,13 @@ async fn serve_one(
     db: &Db,
     cfg: &Cfg,
     session: &Arc<DbSession>,
-    conversation_id: i64,
-    msg_id: i32,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
 ) -> Result<()> {
     let peer_ref = peer_ref_of(session, conversation_id).await?;
 
     let messages = client
-        .get_messages_by_id(peer_ref, &[msg_id])
+        .get_messages_by_id(peer_ref, &[msg_id.0])
         .await
         .context("re-fetching the message")?;
     // A message deleted since it was offered comes back as a hole.
@@ -1034,7 +1042,7 @@ async fn serve_outbox(
     client: &Client,
     db: &Db,
     session: &Arc<DbSession>,
-    self_id: i64,
+    self_id: TgPeerId,
 ) -> Result<()> {
     let interrupted = db.abandon_interrupted_telegram_sends().await?;
     if interrupted > 0 {
@@ -1077,22 +1085,22 @@ async fn send_one(
     db: &Db,
     session: &Arc<DbSession>,
     names: &Names,
-    self_id: i64,
+    self_id: TgPeerId,
     send: &signal_archiver::db::TelegramSend,
-) -> Result<(i32, Option<String>)> {
+) -> Result<(TgMsgId, Option<String>)> {
     let peer_ref = peer_ref_of(session, send.conversation_id).await?;
     // Plain text, as typed: no markdown, and a link previews as in the apps.
     let input = grammers_client::message::InputMessage::new()
         .text(send.text.as_str())
         .link_preview(true)
-        .reply_to(send.reply_to);
+        .reply_to(send.reply_to.map(|m| m.0));
     let sent = client
         .send_message(peer_ref, input)
         .await
         .map_err(|e| anyhow::anyhow!("telegram refused it: {e}"))?;
-    let msg_id = sent.id();
+    let msg_id = TgMsgId(sent.id());
     // Sent: from here on nothing is an error, since it must not read as unsent.
-    let note = match client.get_messages_by_id(peer_ref, &[msg_id]).await {
+    let note = match client.get_messages_by_id(peer_ref, &[msg_id.0]).await {
         Ok(back) => match back.into_iter().next().flatten() {
             Some(message) => {
                 let sender = names.of(client, &message).await;
@@ -1114,7 +1122,12 @@ async fn send_one(
 /// The chat's small picture, as `avatars/<id>.jpg` under the media dir, where the
 /// viewer looks. Its photo id is noted beside it in `<id>.id`, so an unchanged
 /// picture costs no download. A failure is logged and never stops the sweep.
-async fn fetch_avatar(client: &Client, cfg: &Cfg, id: i64, peer: &grammers_client::peer::Peer) {
+async fn fetch_avatar(
+    client: &Client,
+    cfg: &Cfg,
+    id: TgPeerId,
+    peer: &grammers_client::peer::Peer,
+) {
     let dir = std::path::Path::new(&cfg.media_dir).join("avatars");
     let picture = dir.join(format!("{id}.jpg"));
     let noted = dir.join(format!("{id}.id"));
@@ -1156,7 +1169,7 @@ async fn fetch_avatar(client: &Client, cfg: &Cfg, id: i64, peer: &grammers_clien
 }
 
 /// Walk every conversation's history backwards, resuming where it left off.
-async fn backfill(client: &Client, db: &Db, cfg: &Cfg, self_id: i64) -> Result<()> {
+async fn backfill(client: &Client, db: &Db, cfg: &Cfg, self_id: TgPeerId) -> Result<()> {
     loop {
         let pending = sweep(client, db, cfg).await?;
         if pending.is_empty() {
@@ -1191,8 +1204,8 @@ async fn walk(
     client: &Client,
     db: &Db,
     cfg: &Cfg,
-    self_id: i64,
-    id: i64,
+    self_id: TgPeerId,
+    id: TgPeerId,
     peer_ref: PeerRef,
     from: Option<i32>,
 ) -> Result<()> {

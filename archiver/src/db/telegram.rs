@@ -5,11 +5,12 @@ use anyhow::Result;
 use sqlx::{AssertSqlSafe, MySqlConnection};
 
 use super::Db;
+use crate::ids::{TgDocumentId, TgMsgId, TgPeerId, TgRowId, TgSendId};
 
 impl Db {
     pub async fn upsert_telegram_conversation(
         &self,
-        id: i64,
+        id: TgPeerId,
         kind: crate::telegram::ConvKind,
         name: Option<&str>,
         username: Option<&str>,
@@ -97,7 +98,7 @@ impl Db {
 
     pub async fn ensure_telegram_conversation(
         &self,
-        id: i64,
+        id: TgPeerId,
         kind: crate::telegram::ConvKind,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -137,8 +138,8 @@ impl Db {
     /// last reaction goes unrecorded.
     pub async fn replace_telegram_reactions(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         reactions: &[crate::telegram::map::Reaction],
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -153,8 +154,8 @@ impl Db {
     /// removals.
     pub async fn record_telegram_reaction_authors(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         reactions: &crate::telegram::map::Reactions,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -169,8 +170,8 @@ impl Db {
     /// carries its whole message, so plain new words take the old runs away.
     pub async fn replace_telegram_entities(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         entities: &[crate::telegram::map::Entity],
         text_changed: bool,
     ) -> Result<()> {
@@ -185,8 +186,8 @@ impl Db {
     /// later one learned.
     pub async fn record_telegram_call(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         call: &crate::telegram::map::Call,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
@@ -199,9 +200,9 @@ impl Db {
     /// the conversation is done.
     pub async fn telegram_recapture_batch(
         &self,
-        conversation_id: i64,
+        conversation_id: TgPeerId,
         limit: u32,
-    ) -> Result<Vec<i32>> {
+    ) -> Result<Vec<TgMsgId>> {
         Ok(sqlx::query_scalar(
             "SELECT m.msg_id FROM telegram_messages m
                WHERE m.conversation_id = ?
@@ -221,8 +222,8 @@ impl Db {
     /// backwards.
     pub async fn record_telegram_recapture(
         &self,
-        conversation_id: i64,
-        through_msg_id: i32,
+        conversation_id: TgPeerId,
+        through_msg_id: TgMsgId,
     ) -> Result<()> {
         sqlx::query(
             "INSERT INTO telegram_recapture_state (conversation_id, through_msg_id)
@@ -238,7 +239,7 @@ impl Db {
     }
 
     /// How many messages this conversation holds.
-    pub async fn telegram_message_count(&self, conversation_id: i64) -> Result<i64> {
+    pub async fn telegram_message_count(&self, conversation_id: TgPeerId) -> Result<i64> {
         Ok(
             sqlx::query_scalar("SELECT COUNT(*) FROM telegram_messages WHERE conversation_id = ?")
                 .bind(conversation_id)
@@ -251,11 +252,11 @@ impl Db {
     /// it was new. A `max_id` of 0 is Telegram saying nothing has been read.
     pub async fn record_telegram_read_mark(
         &self,
-        conversation_id: i64,
+        conversation_id: TgPeerId,
         direction: TelegramReadDirection,
-        max_id: i32,
+        max_id: TgMsgId,
     ) -> Result<bool> {
-        if max_id <= 0 {
+        if max_id.0 <= 0 {
             return Ok(false);
         }
         let done = sqlx::query(
@@ -274,7 +275,7 @@ impl Db {
     /// when it was first seen. `None` when nothing has been read.
     pub async fn telegram_read_mark(
         &self,
-        conversation_id: i64,
+        conversation_id: TgPeerId,
         direction: TelegramReadDirection,
     ) -> Result<Option<(i32, i64)>> {
         let row: Option<(i32, i64)> = sqlx::query_as(
@@ -291,7 +292,11 @@ impl Db {
 
     /// Whether this message's bytes are already accounted for, in any state, so
     /// the eager pass can skip it.
-    pub async fn telegram_media_known(&self, conversation_id: i64, msg_id: i32) -> Result<bool> {
+    pub async fn telegram_media_known(
+        &self,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
+    ) -> Result<bool> {
         Ok(sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM telegram_media WHERE conversation_id = ? AND msg_id = ?)",
         )
@@ -305,8 +310,8 @@ impl Db {
     /// row tells the reader the file is complete.
     pub async fn record_telegram_media_stored(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         stored_name: &str,
         content_type: Option<&str>,
     ) -> Result<()> {
@@ -334,8 +339,8 @@ impl Db {
     /// Never downgrades `stored`: a re-walk offers everything it sees.
     pub async fn record_telegram_media_state(
         &self,
-        conversation_id: i64,
-        msg_id: i32,
+        conversation_id: TgPeerId,
+        msg_id: TgMsgId,
         state: TelegramMediaState,
         note: Option<&str>,
     ) -> Result<()> {
@@ -358,7 +363,7 @@ impl Db {
     /// A reader asked for these bytes. Only `offered` or `failed` rows are queued,
     /// so a stored file is not re-fetched and a second tap does not reset the
     /// clock. Returns whether anything was queued.
-    pub async fn request_telegram_media(&self, row_id: i64) -> Result<bool> {
+    pub async fn request_telegram_media(&self, row_id: TgRowId) -> Result<bool> {
         let changed = sqlx::query(
             "UPDATE telegram_media d
                JOIN telegram_messages m
@@ -374,7 +379,7 @@ impl Db {
     }
 
     /// What readers have asked for, oldest request first.
-    pub async fn wanted_telegram_media(&self, limit: i64) -> Result<Vec<(i64, i32)>> {
+    pub async fn wanted_telegram_media(&self, limit: i64) -> Result<Vec<(TgPeerId, TgMsgId)>> {
         Ok(sqlx::query_as(
             "SELECT conversation_id, msg_id FROM telegram_media
               WHERE state = 'wanted' ORDER BY requested_at ASC LIMIT ?",
@@ -397,7 +402,7 @@ impl Db {
         .bind(fresh_secs)
         .execute(&self.pool)
         .await?;
-        let next: Option<(i64, i64, String, Option<i32>)> = sqlx::query_as(
+        let next: Option<(TgSendId, TgPeerId, String, Option<TgMsgId>)> = sqlx::query_as(
             "SELECT id, conversation_id, text, reply_to_msg_id FROM telegram_outbox
               WHERE state = 'queued' ORDER BY queued_at, id LIMIT 1",
         )
@@ -426,8 +431,8 @@ impl Db {
     /// yet in the archive.
     pub async fn record_telegram_sent(
         &self,
-        id: i64,
-        msg_id: i32,
+        id: TgSendId,
+        msg_id: TgMsgId,
         note: Option<&str>,
     ) -> Result<()> {
         sqlx::query(
@@ -444,7 +449,7 @@ impl Db {
     }
 
     /// The send did not go out, or may not have.
-    pub async fn record_telegram_send_failed(&self, id: i64, note: &str) -> Result<()> {
+    pub async fn record_telegram_send_failed(&self, id: TgSendId, note: &str) -> Result<()> {
         sqlx::query(
             "UPDATE telegram_outbox SET state = 'failed', note = ?, done_at = CURRENT_TIMESTAMP
               WHERE id = ? AND state = 'sending'",
@@ -473,7 +478,7 @@ impl Db {
     /// How far back a conversation has been walked, or `None` if it never has.
     pub async fn telegram_backfill_state(
         &self,
-        conversation_id: i64,
+        conversation_id: TgPeerId,
     ) -> Result<Option<TelegramBackfill>> {
         let row: Option<(Option<i32>, i8, i64)> = sqlx::query_as(
             "SELECT oldest_seen, complete, messages_stored
@@ -496,7 +501,7 @@ impl Db {
     /// frontier.
     pub async fn record_telegram_backfill(
         &self,
-        conversation_id: i64,
+        conversation_id: TgPeerId,
         oldest_seen: Option<i32>,
         complete: bool,
         stored_delta: i64,
@@ -572,7 +577,7 @@ fn fit_note(note: &str) -> String {
     note.chars().take(255).collect()
 }
 
-fn reaction_key(emoji: Option<&str>, custom_emoji_id: Option<i64>) -> String {
+fn reaction_key(emoji: Option<&str>, custom_emoji_id: Option<TgDocumentId>) -> String {
     match (emoji, custom_emoji_id) {
         (Some(e), _) => e.to_string(),
         (None, Some(id)) => format!("custom:{id}"),
@@ -584,12 +589,12 @@ fn reaction_key(emoji: Option<&str>, custom_emoji_id: Option<i64>) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramSend {
     /// The `telegram_outbox` row.
-    pub id: i64,
+    pub id: TgSendId,
     /// Where it goes: a conversation the archive holds, never the reader's word.
-    pub conversation_id: i64,
+    pub conversation_id: TgPeerId,
     pub text: String,
     /// The `msg_id` it answers, in the same conversation.
-    pub reply_to: Option<i32>,
+    pub reply_to: Option<TgMsgId>,
 }
 
 /// What [`Db::store_telegram_message`] did.
@@ -662,7 +667,7 @@ impl TelegramMediaState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelegramDeleteScope {
     /// `updateDeleteChannelMessages`, which names its channel.
-    Channel(i64),
+    Channel(TgPeerId),
     /// `updateDeleteMessages`, whose ids are in the sequence private chats and
     /// basic groups share.
     SharedSequence,
@@ -684,7 +689,7 @@ fn is_conflict(e: &anyhow::Error) -> bool {
 
 async fn ensure_telegram_conversation(
     conn: &mut MySqlConnection,
-    id: i64,
+    id: TgPeerId,
     kind: crate::telegram::ConvKind,
 ) -> Result<()> {
     sqlx::query("INSERT IGNORE INTO telegram_conversations (id, kind) VALUES (?, ?)")
@@ -890,8 +895,8 @@ async fn store_telegram_message(
 
 async fn replace_telegram_reactions(
     conn: &mut MySqlConnection,
-    conversation_id: i64,
-    msg_id: i32,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
     reactions: &[crate::telegram::map::Reaction],
 ) -> Result<()> {
     if reactions.is_empty() {
@@ -942,8 +947,8 @@ async fn replace_telegram_reactions(
 
 async fn record_telegram_reaction_authors(
     conn: &mut MySqlConnection,
-    conversation_id: i64,
-    msg_id: i32,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
     reactions: &crate::telegram::map::Reactions,
 ) -> Result<()> {
     if reactions.authors.is_empty() {
@@ -1000,8 +1005,8 @@ async fn record_telegram_reaction_authors(
 
 async fn replace_telegram_entities(
     conn: &mut MySqlConnection,
-    conversation_id: i64,
-    msg_id: i32,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
     entities: &[crate::telegram::map::Entity],
     text_changed: bool,
 ) -> Result<()> {
@@ -1062,8 +1067,8 @@ async fn replace_telegram_entities(
 
 async fn record_telegram_call(
     conn: &mut MySqlConnection,
-    conversation_id: i64,
-    msg_id: i32,
+    conversation_id: TgPeerId,
+    msg_id: TgMsgId,
     call: &crate::telegram::map::Call,
 ) -> Result<()> {
     sqlx::query(

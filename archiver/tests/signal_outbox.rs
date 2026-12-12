@@ -4,6 +4,7 @@
 //! Skips when `SIGNAL_TEST_DATABASE_URL` is unset, and refuses to skip in CI.
 
 use signal_archiver::db::{Db, SignalQuote};
+use signal_archiver::ids::SignalSendId;
 use signal_archiver::parse::{Message, ThreadId};
 use signal_archiver::send::{Sent, Target, deliver};
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
@@ -117,9 +118,9 @@ async fn the_outbox_claims_each_fresh_send_once_with_its_quote() {
     assert_eq!(
         claimed,
         vec![
-            (plain, "plain".to_owned(), None),
+            (SignalSendId(plain), "plain".to_owned(), None),
             (
-                reply,
+                SignalSendId(reply),
                 "yes".to_owned(),
                 Some(SignalQuote {
                     ts: 5_000,
@@ -141,10 +142,12 @@ async fn the_outbox_claims_each_fresh_send_once_with_its_quote() {
     assert_eq!(s, "failed", "a quote the archive cannot name is not sent");
     assert!(note.unwrap().contains("not in the archive"));
 
-    db.record_signal_sent(plain, 7_000, true, None)
+    db.record_signal_sent(SignalSendId(plain), 7_000, true, None)
         .await
         .unwrap();
-    db.record_signal_send_failed(plain, "late").await.unwrap();
+    db.record_signal_send_failed(SignalSendId(plain), "late")
+        .await
+        .unwrap();
     assert_eq!(
         state(&pool, plain).await,
         ("sent".to_owned(), Some(7_000), None),

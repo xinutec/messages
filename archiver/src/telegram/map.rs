@@ -6,6 +6,8 @@
 
 use grammers_tl_types as tl;
 
+use crate::ids::{TgAlbumId, TgCallId, TgDocumentId, TgMsgId, TgPeerId};
+
 /// Which of Telegram's three id spaces a peer came from. Not the conversation's
 /// kind: supergroups and broadcast channels share the `channel` space; see
 /// [`crate::telegram::ConvKind`].
@@ -78,7 +80,7 @@ pub struct Reaction {
     /// A unicode emoticon, when the reaction was one.
     pub emoji: Option<String>,
     /// A custom emoji's document id. Mutually exclusive with `emoji`.
-    pub custom_emoji_id: Option<i64>,
+    pub custom_emoji_id: Option<TgDocumentId>,
     pub cnt: i32,
     /// Whether the logged-in account is one of the counted.
     pub chosen: bool,
@@ -89,9 +91,9 @@ pub struct Reaction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReactionAuthor {
     /// Normalised the way `conversation_id` and `sender_id` are.
-    pub peer_id: i64,
+    pub peer_id: TgPeerId,
     pub emoji: Option<String>,
-    pub custom_emoji_id: Option<i64>,
+    pub custom_emoji_id: Option<TgDocumentId>,
     /// Unix seconds: when they reacted, per Telegram.
     pub reacted_at: i64,
 }
@@ -119,17 +121,17 @@ pub struct Entity {
     /// A `textUrl`'s target, which the visible text does not contain.
     pub url: Option<String>,
     /// Who a `mentionName` meant.
-    pub user_id: Option<i64>,
+    pub user_id: Option<TgPeerId>,
     /// A `pre` block's syntax, when it declares one.
     pub language: Option<String>,
     /// A `customEmoji`'s document id.
-    pub document_id: Option<i64>,
+    pub document_id: Option<TgDocumentId>,
 }
 
 /// A call, as the service message describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Call {
-    pub call_id: i64,
+    pub call_id: TgCallId,
     /// `None` for an unanswered call.
     pub duration_s: Option<i32>,
     /// `busy`, `hangup`, `missed` or `disconnect`.
@@ -140,15 +142,15 @@ pub struct Call {
 /// A message as the archive stores it, less the parts that need a peer map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
-    pub conversation_id: i64,
+    pub conversation_id: TgPeerId,
     /// Which id space `conversation_id` came from.
     pub peer_space: PeerSpace,
-    pub msg_id: i32,
+    pub msg_id: TgMsgId,
     /// Unix seconds.
     pub sent_at: i64,
     /// Normalised like `conversation_id`, so a group sender and the DM with them
     /// share an id.
-    pub sender_id: Option<i64>,
+    pub sender_id: Option<TgPeerId>,
     pub is_outgoing: bool,
     pub kind: MsgKind,
     pub text: Option<String>,
@@ -162,10 +164,10 @@ pub struct Row {
     /// Telegram's `edit_hide`: show the message as unmodified despite its
     /// `edit_date`. Governs display only.
     pub edit_hidden: bool,
-    pub reply_to_msg_id: Option<i32>,
+    pub reply_to_msg_id: Option<TgMsgId>,
     /// Who a forward came from, as a normalised peer. Set for ordinary forwards;
     /// see [`Row::fwd_from_name`] for the rest.
-    pub fwd_from_id: Option<i64>,
+    pub fwd_from_id: Option<TgPeerId>,
     /// Who a forward came from, in words: an account with forward privacy on, or
     /// a channel post's author.
     pub fwd_from_name: Option<String>,
@@ -174,14 +176,14 @@ pub struct Row {
     /// The original's id inside the channel it was posted to.
     pub fwd_channel_post: Option<i32>,
     /// The album this message belongs to.
-    pub grouped_id: Option<i64>,
-    pub via_bot_id: Option<i64>,
+    pub grouped_id: Option<TgAlbumId>,
+    pub via_bot_id: Option<TgPeerId>,
     /// The disappearing-message timer.
     pub ttl_period: Option<i32>,
     /// The fragment a reply quoted, when it answered part of its target.
     pub reply_quote: Option<String>,
     /// The conversation a reply's target is in, when it is another one.
-    pub reply_to_peer_id: Option<i64>,
+    pub reply_to_peer_id: Option<TgPeerId>,
     /// The TL constructor of a service message's action; `text` is our English
     /// rendering.
     pub service_action: Option<&'static str>,
@@ -192,12 +194,13 @@ pub struct Row {
 
 /// Fold Telegram's three peer spaces into the one signed space the archive keys
 /// conversations by: the Bot API's normalisation.
-pub fn normalise_peer(peer: &tl::enums::Peer) -> (i64, PeerSpace) {
-    match peer {
+pub fn normalise_peer(peer: &tl::enums::Peer) -> (TgPeerId, PeerSpace) {
+    let (id, space) = match peer {
         tl::enums::Peer::User(u) => (u.user_id, PeerSpace::User),
         tl::enums::Peer::Chat(c) => (-c.chat_id, PeerSpace::Chat),
         tl::enums::Peer::Channel(c) => (CHANNEL_ID_OFFSET - c.channel_id, PeerSpace::Channel),
-    }
+    };
+    (TgPeerId(id), space)
 }
 
 /// "-100" written in front of a channel id: channel 1234 becomes -1001234.
@@ -208,7 +211,7 @@ pub const CHANNEL_ID_OFFSET: i64 = -1_000_000_000_000;
 /// A DM message omits `from_id`: the sender is `self_id` or the peer, and `out`
 /// says which. Elsewhere a missing `from_id` means no sender, as on an anonymous
 /// channel post.
-pub fn map_message(msg: &tl::enums::Message, self_id: i64) -> Option<Row> {
+pub fn map_message(msg: &tl::enums::Message, self_id: TgPeerId) -> Option<Row> {
     match msg {
         // A hole: what a deleted message looks like when fetched by id.
         tl::enums::Message::Empty(_) => None,
@@ -218,7 +221,7 @@ pub fn map_message(msg: &tl::enums::Message, self_id: i64) -> Option<Row> {
             Some(Row {
                 conversation_id,
                 peer_space,
-                msg_id: m.id,
+                msg_id: TgMsgId(m.id),
                 sent_at: i64::from(m.date),
                 sender_id: sender_of(
                     m.from_id.as_ref(),
@@ -240,8 +243,9 @@ pub fn map_message(msg: &tl::enums::Message, self_id: i64) -> Option<Row> {
                 fwd_from_name: m.fwd_from.as_ref().and_then(fwd_name),
                 fwd_date: m.fwd_from.as_ref().map(fwd_date),
                 fwd_channel_post: m.fwd_from.as_ref().and_then(fwd_channel_post),
-                grouped_id: m.grouped_id,
-                via_bot_id: m.via_bot_id,
+                grouped_id: m.grouped_id.map(TgAlbumId),
+                // A user, whose bare id is already its normalised peer id.
+                via_bot_id: m.via_bot_id.map(TgPeerId),
                 ttl_period: m.ttl_period,
                 reply_quote: m.reply_to.as_ref().and_then(reply_quote),
                 reply_to_peer_id: m.reply_to.as_ref().and_then(reply_peer),
@@ -256,7 +260,7 @@ pub fn map_message(msg: &tl::enums::Message, self_id: i64) -> Option<Row> {
             Some(Row {
                 conversation_id,
                 peer_space,
-                msg_id: m.id,
+                msg_id: TgMsgId(m.id),
                 sent_at: i64::from(m.date),
                 sender_id: sender_of(
                     m.from_id.as_ref(),
@@ -296,11 +300,11 @@ pub fn map_message(msg: &tl::enums::Message, self_id: i64) -> Option<Row> {
 /// Who sent it; see [`map_message`].
 fn sender_of(
     from_id: Option<&tl::enums::Peer>,
-    conversation_id: i64,
+    conversation_id: TgPeerId,
     space: PeerSpace,
     out: bool,
-    self_id: i64,
-) -> Option<i64> {
+    self_id: TgPeerId,
+) -> Option<TgPeerId> {
     match from_id {
         Some(peer) => Some(normalise_peer(peer).0),
         None if space == PeerSpace::User => Some(if out { self_id } else { conversation_id }),
@@ -312,9 +316,9 @@ fn non_empty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
 
-fn reply_target(header: &tl::enums::MessageReplyHeader) -> Option<i32> {
+fn reply_target(header: &tl::enums::MessageReplyHeader) -> Option<TgMsgId> {
     match header {
-        tl::enums::MessageReplyHeader::Header(h) => h.reply_to_msg_id,
+        tl::enums::MessageReplyHeader::Header(h) => h.reply_to_msg_id.map(TgMsgId),
         tl::enums::MessageReplyHeader::MessageReplyStoryHeader(_) => None,
     }
 }
@@ -341,7 +345,7 @@ fn reply_quote(header: &tl::enums::MessageReplyHeader) -> Option<String> {
 }
 
 /// The conversation a reply reached into, when it was not this one.
-fn reply_peer(header: &tl::enums::MessageReplyHeader) -> Option<i64> {
+fn reply_peer(header: &tl::enums::MessageReplyHeader) -> Option<TgPeerId> {
     match header {
         tl::enums::MessageReplyHeader::Header(h) => {
             h.reply_to_peer_id.as_ref().map(|p| normalise_peer(p).0)
@@ -390,7 +394,8 @@ fn entities(list: &[tl::enums::MessageEntity]) -> Vec<Entity> {
                     _ => None,
                 },
                 user_id: match e {
-                    E::MentionName(x) => Some(x.user_id),
+                    // A user, whose bare id is already its normalised peer id.
+                    E::MentionName(x) => Some(TgPeerId(x.user_id)),
                     _ => None,
                 },
                 language: match e {
@@ -398,7 +403,7 @@ fn entities(list: &[tl::enums::MessageEntity]) -> Vec<Entity> {
                     _ => None,
                 },
                 document_id: match e {
-                    E::CustomEmoji(x) => Some(x.document_id),
+                    E::CustomEmoji(x) => Some(TgDocumentId(x.document_id)),
                     _ => None,
                 },
             }
@@ -447,7 +452,7 @@ fn call_of(action: &tl::enums::MessageAction) -> Option<Call> {
     };
     use tl::enums::PhoneCallDiscardReason as R;
     Some(Call {
-        call_id: c.call_id,
+        call_id: TgCallId(c.call_id),
         duration_s: c.duration,
         reason: c.reason.as_ref().map(|r| match r {
             R::Missed => "missed",
@@ -461,7 +466,7 @@ fn call_of(action: &tl::enums::MessageAction) -> Option<Call> {
 }
 
 /// The forwarded-from peer, normalised like every other peer here.
-fn fwd_peer(header: &tl::enums::MessageFwdHeader) -> Option<i64> {
+fn fwd_peer(header: &tl::enums::MessageFwdHeader) -> Option<TgPeerId> {
     match header {
         tl::enums::MessageFwdHeader::Header(h) => h.from_id.as_ref().map(|p| normalise_peer(p).0),
     }
@@ -527,10 +532,10 @@ fn reactions(r: &tl::enums::MessageReactions) -> Reactions {
 
 /// Which reaction it was: a unicode emoticon, or a custom emoji's document id.
 /// `reactionEmpty` and paid reactions have neither.
-fn emoji_of(reaction: &tl::enums::Reaction) -> (Option<String>, Option<i64>) {
+fn emoji_of(reaction: &tl::enums::Reaction) -> (Option<String>, Option<TgDocumentId>) {
     match reaction {
         tl::enums::Reaction::Emoji(e) => (Some(e.emoticon.clone()), None),
-        tl::enums::Reaction::CustomEmoji(e) => (None, Some(e.document_id)),
+        tl::enums::Reaction::CustomEmoji(e) => (None, Some(TgDocumentId(e.document_id))),
         _ => (None, None),
     }
 }

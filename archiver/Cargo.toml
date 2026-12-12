@@ -18,7 +18,7 @@ serde = { version = "1", features = ["derive"] }
 # chunk by chunk, bounding peak memory.
 reqwest = { version = "0.13", default-features = false, features = ["stream"] }
 # Runtime SQL only; in-cluster MariaDB is plaintext, so no TLS backend feature.
-sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql"] }
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "mysql", "derive"] }
 anyhow = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

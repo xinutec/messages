@@ -6,6 +6,7 @@ use anyhow::Result;
 use sqlx::{Connection, MySqlConnection};
 
 use super::Db;
+use crate::ids::{SignalPreviewId, SignalRowId, SignalSendId};
 use crate::parse::ThreadId;
 
 /// Close the previous name and open the current one, on the caller's
@@ -147,7 +148,7 @@ impl Db {
     }
 
     /// Insert a message, returning its row id, or `None` for a duplicate.
-    pub async fn insert_message(&self, m: &crate::parse::Message) -> Result<Option<u64>> {
+    pub async fn insert_message(&self, m: &crate::parse::Message) -> Result<Option<SignalRowId>> {
         insert_message(&mut *self.pool.acquire().await?, m).await
     }
 
@@ -172,7 +173,7 @@ impl Db {
         &self,
         m: &crate::parse::Message,
         stored: &StoredFiles,
-    ) -> Result<Option<u64>> {
+    ) -> Result<Option<SignalRowId>> {
         let mut tx = self.pool.begin().await?;
         upsert_conversation(&mut tx, &m.thread_id).await?;
         let Some(id) = insert_message(&mut tx, m).await? else {
@@ -214,7 +215,7 @@ impl Db {
 
     /// Store an edited version as its own row, linked to the original via
     /// `edit_of_ts`, also when Signal named an earlier edit.
-    pub async fn insert_edit(&self, e: &crate::parse::Edit) -> Result<Option<u64>> {
+    pub async fn insert_edit(&self, e: &crate::parse::Edit) -> Result<Option<SignalRowId>> {
         insert_edit(&mut *self.pool.acquire().await?, e).await
     }
 
@@ -236,7 +237,7 @@ impl Db {
     /// Record a message row's styled runs.
     pub async fn insert_text_styles(
         &self,
-        message_id: u64,
+        message_id: SignalRowId,
         styles: &[crate::parse::TextStyle],
     ) -> Result<()> {
         insert_text_styles(&mut *self.pool.acquire().await?, message_id, styles).await
@@ -245,7 +246,7 @@ impl Db {
     /// Record who a message row's body names, and where.
     pub async fn insert_mentions(
         &self,
-        message_id: u64,
+        message_id: SignalRowId,
         mentions: &[crate::parse::Mention],
     ) -> Result<()> {
         insert_mentions(&mut *self.pool.acquire().await?, message_id, mentions).await
@@ -255,7 +256,7 @@ impl Db {
     /// the order sent, and `image_path` where its picture was stored, if it was.
     pub async fn insert_link_preview(
         &self,
-        message_id: u64,
+        message_id: SignalRowId,
         position: usize,
         p: &crate::parse::LinkPreview,
         image_path: Option<&str>,
@@ -271,7 +272,7 @@ impl Db {
     }
 
     /// Previews whose picture is named but not stored: (preview id, attachment id).
-    pub async fn preview_images_to_fetch(&self) -> Result<Vec<(i64, String)>> {
+    pub async fn preview_images_to_fetch(&self) -> Result<Vec<(SignalPreviewId, String)>> {
         Ok(sqlx::query_as(
             "SELECT id, image_id FROM signal_link_previews
               WHERE image_id IS NOT NULL AND image_path IS NULL",
@@ -280,7 +281,7 @@ impl Db {
         .await?)
     }
 
-    pub async fn set_preview_image_path(&self, id: i64, path: &str) -> Result<()> {
+    pub async fn set_preview_image_path(&self, id: SignalPreviewId, path: &str) -> Result<()> {
         sqlx::query("UPDATE signal_link_previews SET image_path = ? WHERE id = ?")
             .bind(path)
             .bind(id)
@@ -293,7 +294,7 @@ impl Db {
     /// stored, if they were.
     pub async fn insert_attachment(
         &self,
-        message_id: u64,
+        message_id: SignalRowId,
         a: &crate::parse::Attachment,
         stored_path: Option<&str>,
     ) -> Result<()> {
@@ -419,7 +420,7 @@ impl Db {
     /// was written, and `note` who it did not reach.
     pub async fn record_signal_sent(
         &self,
-        id: i64,
+        id: SignalSendId,
         sent_ts: i64,
         archived: bool,
         note: Option<&str>,
@@ -439,7 +440,7 @@ impl Db {
     }
 
     /// The send did not go out, or may not have.
-    pub async fn record_signal_send_failed(&self, id: i64, note: &str) -> Result<()> {
+    pub async fn record_signal_send_failed(&self, id: SignalSendId, note: &str) -> Result<()> {
         sqlx::query(
             "UPDATE signal_outbox SET state = 'failed', note = ?, done_at = CURRENT_TIMESTAMP
               WHERE id = ? AND state = 'sending'",
@@ -475,7 +476,7 @@ impl Db {
     }
 
     /// Mark row `id` as sent by this app; see migration v65.
-    pub async fn mark_sent_here(&self, id: u64) -> Result<()> {
+    pub async fn mark_sent_here(&self, id: SignalRowId) -> Result<()> {
         sqlx::query("UPDATE messages SET sent_here = 1 WHERE id = ?")
             .bind(id)
             .execute(&self.pool)
@@ -502,7 +503,7 @@ async fn upsert_conversation(conn: &mut MySqlConnection, thread: &ThreadId) -> R
 async fn insert_message(
     conn: &mut MySqlConnection,
     m: &crate::parse::Message,
-) -> Result<Option<u64>> {
+) -> Result<Option<SignalRowId>> {
     let res = sqlx::query(
         "INSERT IGNORE INTO messages
             (thread_id, sender_uuid, server_ts, body, quote_target_ts, is_outgoing,
@@ -528,12 +529,12 @@ async fn insert_message(
     .bind(m.event.as_ref().and_then(|e| e.target()).map(|(_, a)| a))
     .execute(&mut *conn)
     .await?;
-    Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+    Ok((res.rows_affected() != 0).then(|| SignalRowId(res.last_insert_id())))
 }
 
 async fn insert_text_styles(
     conn: &mut MySqlConnection,
-    message_id: u64,
+    message_id: SignalRowId,
     styles: &[crate::parse::TextStyle],
 ) -> Result<()> {
     for st in styles {
@@ -554,7 +555,7 @@ async fn insert_text_styles(
 
 async fn insert_mentions(
     conn: &mut MySqlConnection,
-    message_id: u64,
+    message_id: SignalRowId,
     mentions: &[crate::parse::Mention],
 ) -> Result<()> {
     for x in mentions {
@@ -574,7 +575,7 @@ async fn insert_mentions(
 
 async fn insert_link_preview(
     conn: &mut MySqlConnection,
-    message_id: u64,
+    message_id: SignalRowId,
     position: usize,
     p: &crate::parse::LinkPreview,
     image_path: Option<&str>,
@@ -601,7 +602,7 @@ async fn insert_link_preview(
 
 async fn insert_attachment(
     conn: &mut MySqlConnection,
-    message_id: u64,
+    message_id: SignalRowId,
     a: &crate::parse::Attachment,
     stored_path: Option<&str>,
 ) -> Result<()> {
@@ -630,7 +631,7 @@ pub struct StoredFiles {
 /// An outbox row as `claim_signal_send` reads it: id, thread, text, the quoted
 /// message's `server_ts`, and that message's author and text when archived.
 type QueuedSignalSend = (
-    i64,
+    SignalSendId,
     String,
     String,
     Option<i64>,
@@ -642,7 +643,7 @@ type QueuedSignalSend = (
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignalSend {
     /// The `signal_outbox` row.
-    pub id: i64,
+    pub id: SignalSendId,
     /// Where it goes: a thread the archive holds, never the reader's word.
     pub thread: ThreadId,
     pub text: String,
@@ -697,7 +698,10 @@ async fn mark_edited(conn: &mut MySqlConnection, sender_uuid: &str, target_ts: i
 
 /// Store an edited version as its own row, linked to the original via
 /// `edit_of_ts`, also when Signal named an earlier edit (`edit_root`).
-async fn insert_edit(conn: &mut MySqlConnection, e: &crate::parse::Edit) -> Result<Option<u64>> {
+async fn insert_edit(
+    conn: &mut MySqlConnection,
+    e: &crate::parse::Edit,
+) -> Result<Option<SignalRowId>> {
     let edit_of_ts = edit_root(&mut *conn, &e.sender, e.target_ts).await?;
     let res = sqlx::query(
         "INSERT IGNORE INTO messages \
@@ -712,7 +716,7 @@ async fn insert_edit(conn: &mut MySqlConnection, e: &crate::parse::Edit) -> Resu
     .bind(edit_of_ts)
     .execute(&mut *conn)
     .await?;
-    Ok((res.rows_affected() != 0).then(|| res.last_insert_id()))
+    Ok((res.rows_affected() != 0).then(|| SignalRowId(res.last_insert_id())))
 }
 
 async fn insert_reaction(conn: &mut MySqlConnection, r: &crate::parse::Reaction) -> Result<()> {

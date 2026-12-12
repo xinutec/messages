@@ -9,6 +9,7 @@
 use signal_archiver::db::{
     Db, TelegramBackfill, TelegramDeleteScope, TelegramReadDirection, TelegramStored,
 };
+use signal_archiver::ids::{SignalCallId, SignalDeviceId, TgCallId, TgMsgId, TgPeerId, TgSendId};
 use signal_archiver::parse::{CallEvent, CallEventKind, Receipt, ReceiptKind};
 use signal_archiver::telegram::ConvKind;
 use signal_archiver::telegram::map::{
@@ -21,16 +22,16 @@ use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
 /// Distinct ids per test: the pid separates test binaries, `slot` tests within
 /// one. The modulo keeps `msg_id` inside an INT.
 struct Ids {
-    conversation: i64,
-    channel: i64,
+    conversation: TgPeerId,
+    channel: TgPeerId,
     msg_base: i32,
 }
 
 fn ids(slot: i32) -> Ids {
     let pid = (std::process::id() % 20_000) as i32;
     Ids {
-        conversation: 700_000_000_000 + i64::from(pid) * 1_000 + i64::from(slot),
-        channel: -1_000_000_000_000 - i64::from(pid) * 1_000 - i64::from(slot),
+        conversation: TgPeerId(700_000_000_000 + i64::from(pid) * 1_000 + i64::from(slot)),
+        channel: TgPeerId(-1_000_000_000_000 - i64::from(pid) * 1_000 - i64::from(slot)),
         msg_base: pid * 100_000 + slot * 1_000,
     }
 }
@@ -55,13 +56,13 @@ async fn connect() -> Option<(Db, MySqlPool)> {
     Some((db, pool))
 }
 
-fn row(conversation: i64, space: PeerSpace, msg_id: i32, text: &str) -> Row {
+fn row(conversation: TgPeerId, space: PeerSpace, msg_id: i32, text: &str) -> Row {
     Row {
         conversation_id: conversation,
         peer_space: space,
-        msg_id,
+        msg_id: TgMsgId(msg_id),
         sent_at: 1_700_000_000,
-        sender_id: Some(4242),
+        sender_id: Some(TgPeerId(4242)),
         is_outgoing: false,
         kind: MsgKind::Message,
         text: Some(text.to_owned()),
@@ -87,7 +88,7 @@ fn row(conversation: i64, space: PeerSpace, msg_id: i32, text: &str) -> Row {
     }
 }
 
-async fn text_of(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Option<String> {
+async fn text_of(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -> Option<String> {
     sqlx::query_scalar(
         "SELECT text FROM telegram_messages WHERE conversation_id = ? AND msg_id = ?",
     )
@@ -99,7 +100,11 @@ async fn text_of(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Option<Str
     .flatten()
 }
 
-async fn history(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Vec<(Option<i64>, String)> {
+async fn history(
+    pool: &MySqlPool,
+    conversation: TgPeerId,
+    msg_id: i32,
+) -> Vec<(Option<i64>, String)> {
     sqlx::query(
         "SELECT was_edited_at, COALESCE(text, '') AS text FROM telegram_message_edits
           WHERE conversation_id = ? AND msg_id = ? ORDER BY id",
@@ -301,7 +306,7 @@ async fn a_message_does_not_turn_a_supergroup_into_a_channel() {
     assert_eq!(kind, "group");
 
     // A conversation the sweep has not listed yet gets the guess.
-    let fresh = id.channel - 500;
+    let fresh = TgPeerId(id.channel.0 - 500);
     db.ensure_telegram_conversation(fresh, ConvKind::Channel)
         .await
         .expect("a first message");
@@ -313,7 +318,7 @@ async fn a_message_does_not_turn_a_supergroup_into_a_channel() {
     assert_eq!(kind, "channel");
 }
 
-async fn deleted(pool: &MySqlPool, conversation: i64, msg_id: i32) -> bool {
+async fn deleted(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -> bool {
     let flag: i8 = sqlx::query_scalar(
         "SELECT deleted FROM telegram_messages WHERE conversation_id = ? AND msg_id = ?",
     )
@@ -370,12 +375,16 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         cnt: 1,
         chosen: true,
     };
-    db.replace_telegram_reactions(id.conversation, msg, &[thumb.clone(), heart.clone()])
-        .await
-        .expect("two reactions");
+    db.replace_telegram_reactions(
+        id.conversation,
+        TgMsgId(msg),
+        &[thumb.clone(), heart.clone()],
+    )
+    .await
+    .expect("two reactions");
     assert_eq!(reactions(&pool, id.conversation, msg).await.len(), 2);
 
-    db.replace_telegram_reactions(id.conversation, msg, std::slice::from_ref(&thumb))
+    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), std::slice::from_ref(&thumb))
         .await
         .expect("one reaction");
     assert_eq!(
@@ -395,9 +404,13 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         "the heart is dated, not gone"
     );
 
-    db.replace_telegram_reactions(id.conversation, msg, &[thumb.clone(), heart.clone()])
-        .await
-        .expect("the heart returns");
+    db.replace_telegram_reactions(
+        id.conversation,
+        TgMsgId(msg),
+        &[thumb.clone(), heart.clone()],
+    )
+    .await
+    .expect("the heart returns");
     assert_eq!(reactions(&pool, id.conversation, msg).await.len(), 2);
     assert_eq!(
         all_reactions(&pool, id.conversation, msg).await.len(),
@@ -405,13 +418,13 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         "restored in place — a reaction that comes back is the same reaction"
     );
 
-    db.replace_telegram_reactions(id.conversation, msg, &[thumb])
+    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), &[thumb])
         .await
         .expect("withdrawn again");
 
     // An empty list is indistinguishable from an absent field; see
     // `replace_telegram_reactions`.
-    db.replace_telegram_reactions(id.conversation, msg, &[])
+    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), &[])
         .await
         .expect("no news");
     assert_eq!(
@@ -422,7 +435,11 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
 }
 
 /// Every reaction row, current or not, with whether it was withdrawn.
-async fn all_reactions(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Vec<(String, bool)> {
+async fn all_reactions(
+    pool: &MySqlPool,
+    conversation: TgPeerId,
+    msg_id: i32,
+) -> Vec<(String, bool)> {
     sqlx::query(
         "SELECT COALESCE(emoji, '') AS emoji, removed_at IS NOT NULL AS removed
            FROM telegram_reactions
@@ -439,7 +456,7 @@ async fn all_reactions(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Vec<
 }
 
 /// The current reactions.
-async fn reactions(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Vec<(String, i32)> {
+async fn reactions(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -> Vec<(String, i32)> {
     sqlx::query(
         "SELECT COALESCE(emoji, '') AS emoji, cnt FROM telegram_reactions
           WHERE conversation_id = ? AND msg_id = ? AND removed_at IS NULL
@@ -550,7 +567,7 @@ async fn a_session_survives_a_round_trip_with_its_auth_key() {
         Some(key),
         "the auth key is the one thing a fresh login cannot cheaply replace"
     );
-    assert_eq!(reloaded.self_id().expect("self id"), Some(777));
+    assert_eq!(reloaded.self_id().expect("self id"), Some(TgPeerId(777)));
     assert!(reloaded.is_authorized().expect("authorized"));
     assert!(
         reloaded
@@ -625,7 +642,7 @@ async fn a_stored_message_is_enriched_with_facts_it_did_not_have() {
 
 async fn media_facts(
     pool: &MySqlPool,
-    conversation: i64,
+    conversation: TgPeerId,
     msg_id: i32,
 ) -> (Option<i64>, Option<String>) {
     let row: (Option<i64>, Option<String>) = sqlx::query_as(
@@ -640,7 +657,7 @@ async fn media_facts(
     row
 }
 
-async fn sender_name_of(pool: &MySqlPool, conversation: i64, msg_id: i32) -> Option<String> {
+async fn sender_name_of(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -> Option<String> {
     sqlx::query_scalar(
         "SELECT sender_name FROM telegram_messages WHERE conversation_id = ? AND msg_id = ?",
     )
@@ -704,14 +721,14 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
     );
 
     assert!(
-        !db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, 0)
+        !db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, TgMsgId(0))
             .await
             .expect("zero"),
         "0 is not a mark"
     );
 
     assert!(
-        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, 100)
+        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, TgMsgId(100))
             .await
             .expect("first")
     );
@@ -724,7 +741,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
 
     // The hourly sweep restates marks.
     assert!(
-        !db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, 100)
+        !db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, TgMsgId(100))
             .await
             .expect("again"),
         "a mark already held writes nothing"
@@ -738,7 +755,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
     );
 
     assert!(
-        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, 140)
+        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, TgMsgId(140))
             .await
             .expect("advance")
     );
@@ -759,7 +776,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
     assert_eq!(rows, 2, "both advances are kept, not one row moved");
 
     assert!(
-        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Inbox, 7)
+        db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Inbox, TgMsgId(7))
             .await
             .expect("inbox")
     );
@@ -775,7 +792,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
 
 async fn reaction_authors(
     pool: &MySqlPool,
-    conversation: i64,
+    conversation: TgPeerId,
     msg_id: i32,
 ) -> Vec<(i64, String, bool)> {
     sqlx::query(
@@ -801,7 +818,7 @@ async fn reaction_authors(
 
 fn author(peer_id: i64, emoji: &str, reacted_at: i64) -> ReactionAuthor {
     ReactionAuthor {
-        peer_id,
+        peer_id: TgPeerId(peer_id),
         emoji: Some(emoji.to_owned()),
         custom_emoji_id: None,
         reacted_at,
@@ -819,7 +836,7 @@ async fn a_sampled_list_of_reactors_retracts_nobody() {
 
     db.record_telegram_reaction_authors(
         id.conversation,
-        msg,
+        TgMsgId(msg),
         &Reactions {
             counts: Vec::new(),
             authors: vec![
@@ -836,7 +853,7 @@ async fn a_sampled_list_of_reactors_retracts_nobody() {
     // Only 101 named, but truncated.
     db.record_telegram_reaction_authors(
         id.conversation,
-        msg,
+        TgMsgId(msg),
         &Reactions {
             counts: Vec::new(),
             authors: vec![author(101, "👍", 1_700_000_100)],
@@ -853,7 +870,7 @@ async fn a_sampled_list_of_reactors_retracts_nobody() {
 
     db.record_telegram_reaction_authors(
         id.conversation,
-        msg,
+        TgMsgId(msg),
         &Reactions {
             counts: Vec::new(),
             authors: vec![author(101, "👍", 1_700_000_100)],
@@ -882,7 +899,7 @@ async fn re_reading_a_reaction_keeps_the_moment_it_happened() {
         authors: vec![author(303, "👍", 1_700_000_100)],
         complete: true,
     };
-    db.record_telegram_reaction_authors(id.conversation, msg, &first)
+    db.record_telegram_reaction_authors(id.conversation, TgMsgId(msg), &first)
         .await
         .expect("first read");
 
@@ -891,7 +908,7 @@ async fn re_reading_a_reaction_keeps_the_moment_it_happened() {
         authors: vec![author(303, "👍", 1_888_888_888)],
         complete: true,
     };
-    db.record_telegram_reaction_authors(id.conversation, msg, &later)
+    db.record_telegram_reaction_authors(id.conversation, TgMsgId(msg), &later)
         .await
         .expect("second read");
 
@@ -925,11 +942,11 @@ async fn an_edit_without_formatting_takes_the_old_formatting_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(id.conversation, msg, &[bold], false)
+    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[bold], false)
         .await
         .expect("bold words");
     // A delivery without the field says nothing about formatting.
-    db.replace_telegram_entities(id.conversation, msg, &[], false)
+    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[], false)
         .await
         .expect("a bare delivery");
     let live = || async {
@@ -948,7 +965,7 @@ async fn an_edit_without_formatting_takes_the_old_formatting_away() {
         1,
         "kept through a delivery that did not carry it"
     );
-    db.replace_telegram_entities(id.conversation, msg, &[], true)
+    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[], true)
         .await
         .expect("plain new words");
     assert_eq!(live().await, 0, "gone with the words it styled");
@@ -971,9 +988,14 @@ async fn an_entity_that_only_moved_is_not_an_entity_that_went_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(id.conversation, msg, std::slice::from_ref(&link), false)
-        .await
-        .expect("one link");
+    db.replace_telegram_entities(
+        id.conversation,
+        TgMsgId(msg),
+        std::slice::from_ref(&link),
+        false,
+    )
+    .await
+    .expect("one link");
 
     // A bold run in front makes the link second in the list, same span.
     let bold = Entity {
@@ -985,7 +1007,7 @@ async fn an_entity_that_only_moved_is_not_an_entity_that_went_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(id.conversation, msg, &[bold, link.clone()], false)
+    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[bold, link.clone()], false)
         .await
         .expect("two entities");
 
@@ -1019,9 +1041,9 @@ async fn a_call_learns_its_duration_without_losing_it_again() {
 
     db.record_telegram_call(
         id.conversation,
-        msg,
+        TgMsgId(msg),
         &Call {
-            call_id: 5150,
+            call_id: TgCallId(5150),
             duration_s: Some(2_820),
             reason: Some("hangup"),
             video: true,
@@ -1032,9 +1054,9 @@ async fn a_call_learns_its_duration_without_losing_it_again() {
 
     db.record_telegram_call(
         id.conversation,
-        msg,
+        TgMsgId(msg),
         &Call {
-            call_id: 5150,
+            call_id: TgCallId(5150),
             duration_s: None,
             reason: None,
             video: true,
@@ -1081,31 +1103,31 @@ async fn the_recapture_frontier_only_moves_forward() {
         .telegram_recapture_batch(id.conversation, 2)
         .await
         .expect("a batch");
-    assert_eq!(first, vec![id.msg_base, id.msg_base + 1]);
+    assert_eq!(first, vec![TgMsgId(id.msg_base), TgMsgId(id.msg_base + 1)]);
 
-    db.record_telegram_recapture(id.conversation, id.msg_base + 1)
+    db.record_telegram_recapture(id.conversation, TgMsgId(id.msg_base + 1))
         .await
         .expect("advance");
     assert_eq!(
         db.telegram_recapture_batch(id.conversation, 2)
             .await
             .expect("a batch"),
-        vec![id.msg_base + 2],
+        vec![TgMsgId(id.msg_base + 2)],
         "the batch resumes past the frontier rather than repeating it"
     );
 
-    db.record_telegram_recapture(id.conversation, id.msg_base)
+    db.record_telegram_recapture(id.conversation, TgMsgId(id.msg_base))
         .await
         .expect("a late, lower report");
     assert_eq!(
         db.telegram_recapture_batch(id.conversation, 2)
             .await
             .expect("a batch"),
-        vec![id.msg_base + 2],
+        vec![TgMsgId(id.msg_base + 2)],
         "the frontier did not walk backwards"
     );
 
-    db.record_telegram_recapture(id.conversation, id.msg_base + 2)
+    db.record_telegram_recapture(id.conversation, TgMsgId(id.msg_base + 2))
         .await
         .expect("finish");
     assert!(
@@ -1180,7 +1202,7 @@ async fn a_call_keeps_every_frame_that_arrived() {
     let call_id = 8_000_000 + i64::from(std::process::id() % 20_000);
 
     let offer = CallEvent {
-        call_id,
+        call_id: SignalCallId(call_id),
         peer: "bob".to_owned(),
         event: CallEventKind::Offer,
         detail: Some("audio_call".to_owned()),
@@ -1197,12 +1219,12 @@ async fn a_call_keeps_every_frame_that_arrived() {
     let hangup_a = CallEvent {
         event: CallEventKind::Hangup,
         detail: Some("normal".to_owned()),
-        device_id: Some(1),
+        device_id: Some(SignalDeviceId(1)),
         event_ts: 1_900_000_060_000,
         ..offer.clone()
     };
     let hangup_b = CallEvent {
-        device_id: Some(2),
+        device_id: Some(SignalDeviceId(2)),
         event_ts: 1_900_000_060_500,
         ..hangup_a.clone()
     };
@@ -1278,8 +1300,8 @@ async fn the_outbox_sends_each_fresh_row_at_most_once() {
     assert_eq!(
         claimed,
         vec![
-            (first, "first".to_owned(), None),
-            (second, "second".to_owned(), Some(41))
+            (TgSendId(first), "first".to_owned(), None),
+            (TgSendId(second), "second".to_owned(), Some(TgMsgId(41)))
         ]
     );
     assert_eq!(state(first).await.0, "sending", "claimed before the call");
@@ -1287,8 +1309,12 @@ async fn the_outbox_sends_each_fresh_row_at_most_once() {
     assert_eq!(s, "failed");
     assert!(note.unwrap().contains("expired"));
 
-    db.record_telegram_sent(first, 77, None).await.unwrap();
-    db.record_telegram_send_failed(first, "late").await.unwrap();
+    db.record_telegram_sent(TgSendId(first), TgMsgId(77), None)
+        .await
+        .unwrap();
+    db.record_telegram_send_failed(TgSendId(first), "late")
+        .await
+        .unwrap();
     assert_eq!(
         state(first).await,
         ("sent".to_owned(), Some(77), None),

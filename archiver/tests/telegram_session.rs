@@ -5,6 +5,7 @@
 
 use grammers_session::Session;
 use grammers_session::types::{PeerId, PeerInfo, UpdateState};
+use signal_archiver::ids::TgPeerId;
 use signal_archiver::telegram::session::DbSession;
 
 fn fresh() -> DbSession {
@@ -77,7 +78,7 @@ async fn a_session_knows_whether_and_who_it_is_logged_in_as() {
 
     session.cache_peer(&a_user(777, true)).await.unwrap();
     assert!(session.is_authorized().unwrap());
-    assert_eq!(session.self_id().unwrap(), Some(777));
+    assert_eq!(session.self_id().unwrap(), Some(TgPeerId(777)));
 }
 
 /// Channel update state is merged per channel, not appended.
