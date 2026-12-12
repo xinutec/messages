@@ -45,6 +45,7 @@ import { Composer } from './composer';
 import { MessagesApi } from './messages-api';
 import { MessagesStore } from './messages-store';
 import { Attachment, Conversation, Delivery, Message, MessagesPage, Origin, ReplyTo, SearchHit } from './models';
+import { Link } from '@xinutec/ui-scaffold';
 
 const POLL_MS = 5000;
 
@@ -299,9 +300,9 @@ export class Thread {
       if (this.place.isNewLanding(pm)) this.reload();
     });
 
-    const poll = setInterval(() => void this.pollNewer(), POLL_MS);
+    // On the app's one clock (Link): stopped while the server is silent.
     const destroyRef = inject(DestroyRef);
-    destroyRef.onDestroy(() => clearInterval(poll));
+    destroyRef.onDestroy(inject(Link).repeat(POLL_MS, () => void this.pollNewer()));
     // Back while picking pops the entry the picking added, and ends it.
     const popped = this.location.subscribe(() => this.picking.clear());
     destroyRef.onDestroy(() => popped.unsubscribe());
@@ -717,7 +718,7 @@ export class Thread {
 
   // ---- what the reader asks to be fetched ----------------------------------
 
-  protected readonly fetches = new FetchRequests(this.api, this.messages);
+  protected readonly fetches = new FetchRequests(this.api, this.messages, inject(Link));
 
   // ---- scrolling ----------------------------------------------------------
 

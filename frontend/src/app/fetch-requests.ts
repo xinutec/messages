@@ -4,6 +4,8 @@
 
 import { WritableSignal, signal } from '@angular/core';
 
+import { Link } from '@xinutec/ui-scaffold';
+
 import { MessagesApi } from './messages-api';
 import { Attachment, LinkOffer, Message } from './models';
 
@@ -23,11 +25,13 @@ export class FetchRequests {
   private readonly said = signal<ReadonlyMap<string, string>>(new Map());
 
   /** Attachment id → interval, for requested fetches being watched. */
-  private readonly watching = new Map<string, number>();
+  /** Each watch's stop, from the app's one clock. */
+  private readonly watching = new Map<string, () => void>();
 
   constructor(
     private readonly api: MessagesApi,
     private readonly messages: WritableSignal<Message[]>,
+    private readonly link: Link,
   ) {}
 
   isAsking(id: string): boolean {
@@ -93,7 +97,7 @@ export class FetchRequests {
       this.stopWatching(id);
       this.setAsking(id, false);
     };
-    const tick = window.setInterval(() => {
+    const stop = this.link.repeat(MEDIA_WATCH_INTERVAL_MS, () => {
       if (Date.now() - started > MEDIA_WATCH_LIMIT_MS) {
         done();
         return;
@@ -111,13 +115,12 @@ export class FetchRequests {
         },
         error: done,
       });
-    }, MEDIA_WATCH_INTERVAL_MS);
-    this.watching.set(id, tick);
+    });
+    this.watching.set(id, stop);
   }
 
   private stopWatching(id: string): void {
-    const tick = this.watching.get(id);
-    if (tick !== undefined) window.clearInterval(tick);
+    this.watching.get(id)?.();
     this.watching.delete(id);
   }
 

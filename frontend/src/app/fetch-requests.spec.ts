@@ -7,6 +7,7 @@ import { MessagesApi } from './messages-api';
 import { Attachment, Message } from './models';
 import { fakeApi } from './test-api';
 import { testMessage } from './test-message';
+import { Link } from '@xinutec/ui-scaffold';
 
 const offered: Attachment = {
   id: '7',
@@ -33,7 +34,7 @@ describe('a requested Telegram file', () => {
     const holder = testMessage({ id: '7', ts: 2, attachments: [offered] });
     const after = testMessage({ id: '8', ts: 3 });
     const messages = signal<Message[]>([before, holder, after]);
-    const fetches = new FetchRequests(api as unknown as MessagesApi, messages);
+    const fetches = new FetchRequests(api as unknown as MessagesApi, messages, new Link());
 
     fetches.requestMedia(offered);
     vi.advanceTimersByTime(4000);

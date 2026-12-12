@@ -31,7 +31,7 @@
     "@angular/service-worker": "^22.3.2",
     "@fontsource/roboto": "^5.3.0",
     "@xinutec/ui-harness": "github:xinutec/ui-harness#8cbb1dae1c2fd3abe5eba15fb88e22deb469af92",
-    "@xinutec/ui-scaffold": "github:xinutec/ui-harness#8cbb1dae1c2fd3abe5eba15fb88e22deb469af92&path:/scaffold",
+    "@xinutec/ui-scaffold": "github:xinutec/ui-harness#3b99c11aa793cadbaa773b9b2e27c7766eb24b9c&path:/scaffold",
     "material-icons": "^1.13.14",
     "rxjs": "~7.8.2",
     "tslib": "^2.9.1"

@@ -9,6 +9,7 @@ import localeEnGb from '@angular/common/locales/en-GB';
 
 import { routes } from './app.routes';
 import { TelemetryErrorHandler, failedRequestInterceptor } from './error-reporting';
+import { linkInterceptor } from '@xinutec/ui-scaffold';
 
 // Angular defaults LOCALE_ID to `en-US` whatever the browser says, and the
 // `date` pipe follows it. The locale data must be registered too, or month and
@@ -23,7 +24,8 @@ export const appConfig: ApplicationConfig = {
     // The calendar's dates, as plain `Date`s in the same locale.
     provideNativeDateAdapter(),
     provideZonelessChangeDetection(),
-    provideHttpClient(withFetch(), withInterceptors([failedRequestInterceptor])),
+    // linkInterceptor tells the app's one poll clock whether the server answers.
+    provideHttpClient(withFetch(), withInterceptors([failedRequestInterceptor, linkInterceptor])),
     // Route params bind to the Thread's inputs; the URL is the source of truth.
     provideRouter(routes, withComponentInputBinding()),
     // Registered once the app settles, so it cannot compete with the first
