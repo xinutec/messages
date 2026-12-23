@@ -3,7 +3,7 @@
 //!
 //! Skips when `SIGNAL_TEST_DATABASE_URL` is unset, and refuses to skip in CI.
 
-use signal_archiver::db::{Db, SignalQuote};
+use signal_archiver::db::{Db, SignalQuote, StoredFiles};
 use signal_archiver::ids::SignalSendId;
 use signal_archiver::parse::{Message, ThreadId};
 use signal_archiver::send::{Sent, Target, deliver};
@@ -97,10 +97,12 @@ async fn the_outbox_claims_each_fresh_send_once_with_its_quote() {
     let _turn = DRAINING.lock().await;
     let peer = "outbox-peer-uuid";
     let thread = ThreadId::Dm(peer.to_owned());
-    db.upsert_conversation(&thread).await.unwrap();
-    db.insert_message(&said(&thread, peer, 5_000, "shall we?", false))
-        .await
-        .unwrap();
+    db.store_message(
+        &said(&thread, peer, 5_000, "shall we?", false),
+        &StoredFiles::default(),
+    )
+    .await
+    .unwrap();
 
     let key = thread.to_string();
     let stale = queue(&pool, &key, "stale", None, 10).await;
@@ -167,14 +169,19 @@ async fn a_message_sent_here_is_marked_and_its_sender_is_this_account() {
     };
     let me = ME;
     let thread = ThreadId::Dm("outbox-other-peer".to_owned());
-    db.upsert_conversation(&thread).await.unwrap();
-    db.insert_message(&said(&thread, me, 6_000, "from the phone", true))
-        .await
-        .unwrap();
+    db.store_message(
+        &said(&thread, me, 6_000, "from the phone", true),
+        &StoredFiles::default(),
+    )
+    .await
+    .unwrap();
     assert_eq!(db.own_uuid().await.unwrap().as_deref(), Some(me));
 
     let id = db
-        .insert_message(&said(&thread, me, 6_500, "from the app", true))
+        .store_message(
+            &said(&thread, me, 6_500, "from the app", true),
+            &StoredFiles::default(),
+        )
         .await
         .unwrap()
         .unwrap();
@@ -247,13 +254,18 @@ async fn a_reply_is_sent_and_archived_from_signals_receipt() {
     let _turn = DRAINING.lock().await;
     let peer = "deliver-peer-uuid";
     let thread = ThreadId::Dm(peer.to_owned());
-    db.upsert_conversation(&thread).await.unwrap();
-    db.insert_message(&said(&thread, peer, 8_000, "about that?", false))
-        .await
-        .unwrap();
-    db.insert_message(&said(&thread, ME, 8_500, "from the phone", true))
-        .await
-        .unwrap();
+    db.store_message(
+        &said(&thread, peer, 8_000, "about that?", false),
+        &StoredFiles::default(),
+    )
+    .await
+    .unwrap();
+    db.store_message(
+        &said(&thread, ME, 8_500, "from the phone", true),
+        &StoredFiles::default(),
+    )
+    .await
+    .unwrap();
     queue(&pool, &thread.to_string(), "yes, that", Some(8_000), 0).await;
     let mut ours = None;
     while let Some(send) = db.claim_signal_send(60).await.unwrap() {

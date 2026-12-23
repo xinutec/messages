@@ -39,6 +39,7 @@ import {
   runStarts,
 } from './message-view';
 import { MAX_RESTORE_PAGES, PAGE, ThreadWindow } from './thread-window';
+import { ReaderGesture } from './reader-gesture';
 import { ReaderPlace } from './reader-place';
 import { ThreadSearch } from './thread-search';
 import { Composer } from './composer';
@@ -52,13 +53,6 @@ const POLL_MS = 5000;
 /** How long after the last scroll the floating day pill stays. */
 const SCROLL_IDLE_MS = 1200;
 
-/** How long without a scroll ends the reader's gesture: past a momentum
- *  scroll's frames, short of the thread's own next move. */
-const READER_IDLE_MS = 200;
-
-/** Keys that scroll the list when focus is not in a field. */
-const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ']);
-
 @Component({
   selector: 'app-thread',
   templateUrl: './thread.html',
@@ -68,9 +62,9 @@ const SCROLL_KEYS = new Set(['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'Ar
   // instead of covering it. `copy` bubbles here from wherever the selection is.
   host: {
     '(copy)': 'onCopy($event)',
-    // The page keys scroll the list from wherever focus is; see `readerInput`.
-    '(document:keydown)': 'readerInput($event)',
-    '(document:pointerup)': 'readerLetGo()',
+    // The page keys scroll the list from wherever focus is; see `gesture`.
+    '(document:keydown)': 'gesture.input($event)',
+    '(document:pointerup)': 'gesture.letGo()',
     // Picking messages by hand; see `picking`. On the host rather than the
     // bubbles: the bubble is found from the event, and nothing else here is one.
     '(contextmenu)': 'picking.press($event)',
@@ -220,48 +214,8 @@ export class Thread {
 
   private fromTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // ---- whose scroll it is ----------------------------------------------------
-  //
-  // A scroll is the reader's only while a scrolling gesture of theirs is under
-  // way (`readerInput`): the wheel, a finger dragging, the scrollbar held, a page
-  // key. It lasts until the scrolling stops, so a momentum scroll counts. The
-  // thread's own scrolls, a resize, a picture loading and a tap or a key in the
-  // box are not the reader's, and decide nothing about where they are.
-
-  private readerScrolling = false;
-  /** The scrollbar is held; the gesture lasts until it is let go. */
-  private holdingScrollbar = false;
-  private readerIdle: ReturnType<typeof setTimeout> | null = null;
-
-  /** Input that starts the reader's scrolling, and nothing else: a tap on a
-   *  message or a key in the box touches the thread without moving it. */
-  protected readerInput(e: Event): void {
-    const list = this.scrollerEl()?.nativeElement;
-    const scrolls =
-      e.type === 'wheel' ||
-      e.type === 'touchmove' ||
-      // On the list itself, not a bubble in it: its scrollbar.
-      (e.type === 'pointerdown' && e.target === list) ||
-      (e instanceof KeyboardEvent && SCROLL_KEYS.has(e.key) && !typingIn(e.target));
-    if (!scrolls) return;
-    if (e.type === 'pointerdown') this.holdingScrollbar = true;
-    this.readerScrolling = true;
-    this.armReaderIdle();
-  }
-
-  protected readerLetGo(): void {
-    if (!this.holdingScrollbar) return;
-    this.holdingScrollbar = false;
-    this.armReaderIdle();
-  }
-
-  private armReaderIdle(): void {
-    if (this.readerIdle != null) clearTimeout(this.readerIdle);
-    this.readerIdle = setTimeout(() => {
-      this.readerIdle = null;
-      if (!this.holdingScrollbar) this.readerScrolling = false;
-    }, READER_IDLE_MS);
-  }
+  /** Whose scroll a scroll is; see reader-gesture.ts. */
+  protected readonly gesture = new ReaderGesture(() => this.scrollerEl()?.nativeElement);
 
   /** Bumped whenever the thread is reset. A fetch answering an older generation
    *  belongs to a conversation the reader has left, and is dropped. */
@@ -307,7 +261,7 @@ export class Thread {
     const popped = this.location.subscribe(() => this.picking.clear());
     destroyRef.onDestroy(() => popped.unsubscribe());
     destroyRef.onDestroy(() => {
-      if (this.readerIdle != null) clearTimeout(this.readerIdle);
+      this.gesture.stop();
       if (this.scrollIdle != null) clearTimeout(this.scrollIdle);
       // The `?from` debounce navigates, so it must not fire after leaving.
       if (this.fromTimer != null) clearTimeout(this.fromTimer);
@@ -378,7 +332,7 @@ export class Thread {
     this.place.landOn(hit ? hit.id : null, newer.has_more);
     this.loadingThread.set(false);
     this.appRef.tick();
-    if (hit) this.win.scrollToTs(hit.ts);
+    if (hit) this.win.scrollToMessage(hit.id);
     else this.win.scrollToBottom();
     this.win.trimToWindow();
     this.stepWindow();
@@ -426,13 +380,13 @@ export class Thread {
   }
 
   /** Go to the message a reply answers: a scroll if it is rendered, else a `?at`
-   *  landing, since `scrollToTs` would pick the nearest rendered message. */
+   *  landing, which loads the messages around it. */
   jumpToReply(r: ReplyTo): void {
     if (!r.id) return;
     const here = this.rendered().find((m) => m.id === r.id);
     if (here) {
       this.place.landOn(here.id, this.floating());
-      this.win.scrollToTs(here.ts);
+      this.win.scrollToMessage(here.id);
       return;
     }
     // `cursor` comes with `id`; without one, stay rather than open the newest page.
@@ -698,6 +652,18 @@ export class Thread {
     return this.origin() === 'irc' || m.kind === 'message';
   }
 
+  /** The one message picked, when it can be answered: the bar offers it, which
+   *  is how a reply starts at a desk, where a drag selects text. */
+  protected readonly answerable = computed<Message | null>(() => {
+    const picked = this.picking.picked();
+    return picked.length === 1 && this.replyable(picked[0]) ? picked[0] : null;
+  });
+
+  protected answerPicked(m: Message): void {
+    this.picking.clear();
+    this.answer(m.id);
+  }
+
   /** Start an answer to `id`, and put the keyboard up for it. */
   private answer(id: string): void {
     const m = this.messages().find((x) => x.id === id);
@@ -724,10 +690,10 @@ export class Thread {
 
   onScroll(): void {
     // Whoever moved it, the window follows the view; only the reader's own
-    // scroll says where the reader is (see "whose scroll it is"). One the window
+    // scroll says where the reader is (reader-gesture.ts). One the window
     // made, a page loaded during the gesture, neither counts nor prolongs it.
-    if (this.readerScrolling && !this.win.placedThisScroll()) {
-      this.armReaderIdle();
+    if (this.gesture.scrolling() && !this.win.placedThisScroll()) {
+      this.gesture.prolong();
       this.place.readerScrolled();
       this.win.noteReaderAt(!this.floating());
       this.noteFloatingDay();
@@ -846,12 +812,4 @@ function toggled(set: ReadonlySet<string>, id: string): ReadonlySet<string> {
   const next = new Set(set);
   if (!next.delete(id)) next.add(id);
   return next;
-}
-
-/** Focus is in something that takes keys itself: the box, the search field. */
-function typingIn(target: EventTarget | null): boolean {
-  return (
-    target instanceof HTMLElement &&
-    (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-  );
 }

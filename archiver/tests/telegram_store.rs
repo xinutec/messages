@@ -88,6 +88,17 @@ fn row(conversation: TgPeerId, space: PeerSpace, msg_id: i32, text: &str) -> Row
     }
 }
 
+/// A message carrying these reaction counts.
+fn reacted(conversation: TgPeerId, msg_id: i32, counts: &[Reaction]) -> Row {
+    Row {
+        reactions: Reactions {
+            counts: counts.to_vec(),
+            ..Reactions::default()
+        },
+        ..row(conversation, PeerSpace::User, msg_id, "hello")
+    }
+}
+
 async fn text_of(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -> Option<String> {
     sqlx::query_scalar(
         "SELECT text FROM telegram_messages WHERE conversation_id = ? AND msg_id = ?",
@@ -128,9 +139,13 @@ async fn an_edit_keeps_the_text_it_replaces_and_a_replay_adds_nothing() {
     let msg = id.msg_base + 1;
 
     assert_eq!(
-        db.store_telegram_message(&row(id.conversation, PeerSpace::User, msg, "first"), None)
-            .await
-            .expect("insert"),
+        db.store_telegram(
+            &row(id.conversation, PeerSpace::User, msg, "first"),
+            ConvKind::Dm,
+            None
+        )
+        .await
+        .expect("insert"),
         TelegramStored::Inserted
     );
     assert!(
@@ -144,7 +159,7 @@ async fn an_edit_keeps_the_text_it_replaces_and_a_replay_adds_nothing() {
         ..row(id.conversation, PeerSpace::User, msg, "second")
     };
     assert_eq!(
-        db.store_telegram_message(&edited, None)
+        db.store_telegram(&edited, ConvKind::Dm, None)
             .await
             .expect("edit"),
         TelegramStored::Edited
@@ -161,7 +176,7 @@ async fn an_edit_keeps_the_text_it_replaces_and_a_replay_adds_nothing() {
 
     // `catch_up` replays updates.
     assert_eq!(
-        db.store_telegram_message(&edited, None)
+        db.store_telegram(&edited, ConvKind::Dm, None)
             .await
             .expect("replay"),
         TelegramStored::Unchanged
@@ -179,7 +194,7 @@ async fn an_edit_keeps_the_text_it_replaces_and_a_replay_adds_nothing() {
         ..row(id.conversation, PeerSpace::User, msg, "third")
     };
     assert_eq!(
-        db.store_telegram_message(&again, None)
+        db.store_telegram(&again, ConvKind::Dm, None)
             .await
             .expect("second edit"),
         TelegramStored::Edited
@@ -211,14 +226,16 @@ async fn a_peerless_deletion_does_not_reach_a_channel() {
     db.upsert_telegram_conversation(id.channel, ConvKind::Channel, Some("a channel"), None)
         .await
         .expect("channel conversation");
-    db.store_telegram_message(
+    db.store_telegram(
         &row(id.conversation, PeerSpace::User, msg, "in the dm"),
+        ConvKind::Dm,
         None,
     )
     .await
     .expect("dm message");
-    db.store_telegram_message(
+    db.store_telegram(
         &row(id.channel, PeerSpace::Channel, msg, "in the channel"),
+        ConvKind::Dm,
         None,
     )
     .await
@@ -259,14 +276,16 @@ async fn a_peerless_deletion_does_not_reach_a_supergroup() {
     db.upsert_telegram_conversation(id.channel, ConvKind::Group, Some("a supergroup"), None)
         .await
         .expect("supergroup conversation");
-    db.store_telegram_message(
+    db.store_telegram(
         &row(id.conversation, PeerSpace::User, msg, "in the dm"),
+        ConvKind::Dm,
         None,
     )
     .await
     .expect("dm message");
-    db.store_telegram_message(
+    db.store_telegram(
         &row(id.channel, PeerSpace::Channel, msg, "in the supergroup"),
+        ConvKind::Dm,
         None,
     )
     .await
@@ -295,9 +314,13 @@ async fn a_message_does_not_turn_a_supergroup_into_a_channel() {
     db.upsert_telegram_conversation(id.channel, ConvKind::Group, Some("a supergroup"), None)
         .await
         .expect("the sweep's row");
-    db.ensure_telegram_conversation(id.channel, ConvKind::Channel)
-        .await
-        .expect("a message's guess");
+    db.store_telegram(
+        &row(id.channel, PeerSpace::Channel, id.msg_base + 1, "hello"),
+        ConvKind::Channel,
+        None,
+    )
+    .await
+    .expect("a message's guess");
     let kind: String = sqlx::query_scalar("SELECT kind FROM telegram_conversations WHERE id = ?")
         .bind(id.channel)
         .fetch_one(&pool)
@@ -307,9 +330,13 @@ async fn a_message_does_not_turn_a_supergroup_into_a_channel() {
 
     // A conversation the sweep has not listed yet gets the guess.
     let fresh = TgPeerId(id.channel.0 - 500);
-    db.ensure_telegram_conversation(fresh, ConvKind::Channel)
-        .await
-        .expect("a first message");
+    db.store_telegram(
+        &row(fresh, PeerSpace::Channel, id.msg_base + 1, "hello"),
+        ConvKind::Channel,
+        None,
+    )
+    .await
+    .expect("a first message");
     let kind: String = sqlx::query_scalar("SELECT kind FROM telegram_conversations WHERE id = ?")
         .bind(fresh)
         .fetch_one(&pool)
@@ -340,8 +367,9 @@ async fn a_deletion_keeps_the_words() {
     db.upsert_telegram_conversation(id.conversation, ConvKind::Dm, None, None)
         .await
         .expect("conversation");
-    db.store_telegram_message(
+    db.store_telegram(
         &row(id.conversation, PeerSpace::User, msg, "said and unsaid"),
+        ConvKind::Dm,
         None,
     )
     .await
@@ -375,18 +403,22 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         cnt: 1,
         chosen: true,
     };
-    db.replace_telegram_reactions(
-        id.conversation,
-        TgMsgId(msg),
-        &[thumb.clone(), heart.clone()],
+    db.store_telegram(
+        &reacted(id.conversation, msg, &[thumb.clone(), heart.clone()]),
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("two reactions");
     assert_eq!(reactions(&pool, id.conversation, msg).await.len(), 2);
 
-    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), std::slice::from_ref(&thumb))
-        .await
-        .expect("one reaction");
+    db.store_telegram(
+        &reacted(id.conversation, msg, std::slice::from_ref(&thumb)),
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("one reaction");
     assert_eq!(
         reactions(&pool, id.conversation, msg).await,
         vec![("👍".to_owned(), 2)],
@@ -404,10 +436,10 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         "the heart is dated, not gone"
     );
 
-    db.replace_telegram_reactions(
-        id.conversation,
-        TgMsgId(msg),
-        &[thumb.clone(), heart.clone()],
+    db.store_telegram(
+        &reacted(id.conversation, msg, &[thumb.clone(), heart.clone()]),
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("the heart returns");
@@ -418,13 +450,12 @@ async fn a_withdrawn_reaction_stops_being_current_without_being_forgotten() {
         "restored in place — a reaction that comes back is the same reaction"
     );
 
-    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), &[thumb])
+    db.store_telegram(&reacted(id.conversation, msg, &[thumb]), ConvKind::Dm, None)
         .await
         .expect("withdrawn again");
 
-    // An empty list is indistinguishable from an absent field; see
-    // `replace_telegram_reactions`.
-    db.replace_telegram_reactions(id.conversation, TgMsgId(msg), &[])
+    // An empty list is indistinguishable from an absent field.
+    db.store_telegram(&reacted(id.conversation, msg, &[]), ConvKind::Dm, None)
         .await
         .expect("no news");
     assert_eq!(
@@ -593,7 +624,7 @@ async fn a_stored_message_is_enriched_with_facts_it_did_not_have() {
         ..row(id.conversation, PeerSpace::User, msg, "look at this")
     };
     assert_eq!(
-        db.store_telegram_message(&bare, None)
+        db.store_telegram(&bare, ConvKind::Dm, None)
             .await
             .expect("insert"),
         TelegramStored::Inserted
@@ -606,7 +637,7 @@ async fn a_stored_message_is_enriched_with_facts_it_did_not_have() {
         ..bare.clone()
     };
     assert_eq!(
-        db.store_telegram_message(&known, None)
+        db.store_telegram(&known, ConvKind::Dm, None)
             .await
             .expect("enrich"),
         TelegramStored::Enriched
@@ -617,7 +648,7 @@ async fn a_stored_message_is_enriched_with_facts_it_did_not_have() {
     );
 
     assert_eq!(
-        db.store_telegram_message(&known, None)
+        db.store_telegram(&known, ConvKind::Dm, None)
             .await
             .expect("replay"),
         TelegramStored::Unchanged
@@ -628,7 +659,7 @@ async fn a_stored_message_is_enriched_with_facts_it_did_not_have() {
         ..known.clone()
     };
     assert_eq!(
-        db.store_telegram_message(&disagrees, None)
+        db.store_telegram(&disagrees, ConvKind::Dm, None)
             .await
             .expect("disagreement"),
         TelegramStored::Unchanged
@@ -680,13 +711,15 @@ async fn a_name_the_first_delivery_could_not_resolve_is_filled_by_a_later_one() 
     let r = row(id.conversation, PeerSpace::User, msg, "who said this?");
 
     assert_eq!(
-        db.store_telegram_message(&r, None).await.expect("insert"),
+        db.store_telegram(&r, ConvKind::Dm, None)
+            .await
+            .expect("insert"),
         TelegramStored::Inserted
     );
     assert_eq!(sender_name_of(&pool, id.conversation, msg).await, None);
 
     assert_eq!(
-        db.store_telegram_message(&r, Some("Tessa"))
+        db.store_telegram(&r, ConvKind::Dm, Some("Tessa"))
             .await
             .expect("enrich"),
         TelegramStored::Enriched
@@ -697,7 +730,9 @@ async fn a_name_the_first_delivery_could_not_resolve_is_filled_by_a_later_one() 
     );
 
     assert_eq!(
-        db.store_telegram_message(&r, None).await.expect("replay"),
+        db.store_telegram(&r, ConvKind::Dm, None)
+            .await
+            .expect("replay"),
         TelegramStored::Unchanged
     );
     assert_eq!(
@@ -834,31 +869,37 @@ async fn a_sampled_list_of_reactors_retracts_nobody() {
     let id = ids(16);
     let msg = id.msg_base + 1;
 
-    db.record_telegram_reaction_authors(
-        id.conversation,
-        TgMsgId(msg),
-        &Reactions {
-            counts: Vec::new(),
-            authors: vec![
-                author(101, "👍", 1_700_000_100),
-                author(102, "❤", 1_700_000_200),
-            ],
-            complete: true,
+    db.store_telegram(
+        &Row {
+            reactions: Reactions {
+                counts: Vec::new(),
+                authors: vec![
+                    author(101, "👍", 1_700_000_100),
+                    author(102, "❤", 1_700_000_200),
+                ],
+                complete: true,
+            },
+            ..row(id.conversation, PeerSpace::User, msg, "hello")
         },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("two reactors");
     assert_eq!(reaction_authors(&pool, id.conversation, msg).await.len(), 2);
 
     // Only 101 named, but truncated.
-    db.record_telegram_reaction_authors(
-        id.conversation,
-        TgMsgId(msg),
-        &Reactions {
-            counts: Vec::new(),
-            authors: vec![author(101, "👍", 1_700_000_100)],
-            complete: false,
+    db.store_telegram(
+        &Row {
+            reactions: Reactions {
+                counts: Vec::new(),
+                authors: vec![author(101, "👍", 1_700_000_100)],
+                complete: false,
+            },
+            ..row(id.conversation, PeerSpace::User, msg, "hello")
         },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("a sample");
@@ -868,14 +909,17 @@ async fn a_sampled_list_of_reactors_retracts_nobody() {
         "a truncated list may not date anybody"
     );
 
-    db.record_telegram_reaction_authors(
-        id.conversation,
-        TgMsgId(msg),
-        &Reactions {
-            counts: Vec::new(),
-            authors: vec![author(101, "👍", 1_700_000_100)],
-            complete: true,
+    db.store_telegram(
+        &Row {
+            reactions: Reactions {
+                counts: Vec::new(),
+                authors: vec![author(101, "👍", 1_700_000_100)],
+                complete: true,
+            },
+            ..row(id.conversation, PeerSpace::User, msg, "hello")
         },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("a complete list");
@@ -899,18 +943,32 @@ async fn re_reading_a_reaction_keeps_the_moment_it_happened() {
         authors: vec![author(303, "👍", 1_700_000_100)],
         complete: true,
     };
-    db.record_telegram_reaction_authors(id.conversation, TgMsgId(msg), &first)
-        .await
-        .expect("first read");
+    db.store_telegram(
+        &Row {
+            reactions: first,
+            ..row(id.conversation, PeerSpace::User, msg, "hello")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("first read");
 
     let later = Reactions {
         counts: Vec::new(),
         authors: vec![author(303, "👍", 1_888_888_888)],
         complete: true,
     };
-    db.record_telegram_reaction_authors(id.conversation, TgMsgId(msg), &later)
-        .await
-        .expect("second read");
+    db.store_telegram(
+        &Row {
+            reactions: later,
+            ..row(id.conversation, PeerSpace::User, msg, "hello")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("second read");
 
     let when: i64 = sqlx::query_scalar(
         "SELECT reacted_at FROM telegram_reaction_authors
@@ -942,13 +1000,27 @@ async fn an_edit_without_formatting_takes_the_old_formatting_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[bold], false)
-        .await
-        .expect("bold words");
+    db.store_telegram(
+        &Row {
+            entities: vec![bold],
+            ..row(id.conversation, PeerSpace::User, msg, "bold link")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("bold words");
     // A delivery without the field says nothing about formatting.
-    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[], false)
-        .await
-        .expect("a bare delivery");
+    db.store_telegram(
+        &Row {
+            entities: vec![],
+            ..row(id.conversation, PeerSpace::User, msg, "bold link")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("a bare delivery");
     let live = || async {
         sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM telegram_message_entities
@@ -965,9 +1037,16 @@ async fn an_edit_without_formatting_takes_the_old_formatting_away() {
         1,
         "kept through a delivery that did not carry it"
     );
-    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[], true)
-        .await
-        .expect("plain new words");
+    db.store_telegram(
+        &Row {
+            edited_at: Some(1_700_000_500),
+            ..row(id.conversation, PeerSpace::User, msg, "plain new words")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("plain new words");
     assert_eq!(live().await, 0, "gone with the words it styled");
 }
 
@@ -988,11 +1067,13 @@ async fn an_entity_that_only_moved_is_not_an_entity_that_went_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(
-        id.conversation,
-        TgMsgId(msg),
-        std::slice::from_ref(&link),
-        false,
+    db.store_telegram(
+        &Row {
+            entities: vec![link.clone()],
+            ..row(id.conversation, PeerSpace::User, msg, "bold link")
+        },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("one link");
@@ -1007,9 +1088,16 @@ async fn an_entity_that_only_moved_is_not_an_entity_that_went_away() {
         language: None,
         document_id: None,
     };
-    db.replace_telegram_entities(id.conversation, TgMsgId(msg), &[bold, link.clone()], false)
-        .await
-        .expect("two entities");
+    db.store_telegram(
+        &Row {
+            entities: vec![bold, link.clone()],
+            ..row(id.conversation, PeerSpace::User, msg, "bold link")
+        },
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("two entities");
 
     let live: Vec<(String, i32)> = sqlx::query(
         "SELECT kind, offset_utf16 FROM telegram_message_entities
@@ -1039,28 +1127,34 @@ async fn a_call_learns_its_duration_without_losing_it_again() {
     let id = ids(14);
     let msg = id.msg_base + 1;
 
-    db.record_telegram_call(
-        id.conversation,
-        TgMsgId(msg),
-        &Call {
-            call_id: TgCallId(5150),
-            duration_s: Some(2_820),
-            reason: Some("hangup"),
-            video: true,
+    db.store_telegram(
+        &Row {
+            call: Some(Call {
+                call_id: TgCallId(5150),
+                duration_s: Some(2_820),
+                reason: Some("hangup"),
+                video: true,
+            }),
+            ..row(id.conversation, PeerSpace::User, msg, "a call")
         },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("a finished call");
 
-    db.record_telegram_call(
-        id.conversation,
-        TgMsgId(msg),
-        &Call {
-            call_id: TgCallId(5150),
-            duration_s: None,
-            reason: None,
-            video: true,
+    db.store_telegram(
+        &Row {
+            call: Some(Call {
+                call_id: TgCallId(5150),
+                duration_s: None,
+                reason: None,
+                video: true,
+            }),
+            ..row(id.conversation, PeerSpace::User, msg, "a call")
         },
+        ConvKind::Dm,
+        None,
     )
     .await
     .expect("a thinner report");
@@ -1086,13 +1180,14 @@ async fn the_recapture_frontier_only_moves_forward() {
     let id = ids(15);
 
     for offset in 0..3 {
-        db.store_telegram_message(
+        db.store_telegram(
             &row(
                 id.conversation,
                 PeerSpace::User,
                 id.msg_base + offset,
                 "held",
             ),
+            ConvKind::Dm,
             None,
         )
         .await
@@ -1354,15 +1449,19 @@ async fn a_reaction_moving_the_edit_date_files_no_version() {
         }
     };
 
-    db.store_telegram_message(&row(id.conversation, PeerSpace::User, msg, "hello"), None)
-        .await
-        .expect("insert");
+    db.store_telegram(
+        &row(id.conversation, PeerSpace::User, msg, "hello"),
+        ConvKind::Dm,
+        None,
+    )
+    .await
+    .expect("insert");
     let reacted = Row {
         edited_at: Some(1_700_000_300),
         ..row(id.conversation, PeerSpace::User, msg, "hello")
     };
     assert_eq!(
-        db.store_telegram_message(&reacted, None)
+        db.store_telegram(&reacted, ConvKind::Dm, None)
             .await
             .expect("reaction"),
         TelegramStored::Unchanged
@@ -1381,7 +1480,7 @@ async fn a_reaction_moving_the_edit_date_files_no_version() {
         ..row(id.conversation, PeerSpace::User, msg, "hello there")
     };
     assert_eq!(
-        db.store_telegram_message(&edited, None)
+        db.store_telegram(&edited, ConvKind::Dm, None)
             .await
             .expect("edit"),
         TelegramStored::Edited

@@ -7,7 +7,7 @@
 use serde_json::{Value, json};
 use signal_archiver::db::{
     BACKFILL_EVENTS, BACKFILL_GROUP_CALLS, BACKFILL_LINK_PREVIEWS, BACKFILL_MENTIONS,
-    BACKFILL_PREVIEW_IMAGES, BACKFILL_QUOTES, BACKFILL_TEXT_STYLES, Db,
+    BACKFILL_PREVIEW_IMAGES, BACKFILL_QUOTES, BACKFILL_TEXT_STYLES, Db, StoredFiles,
 };
 use signal_archiver::parse::{Action, parse_frame};
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
@@ -215,13 +215,10 @@ async fn ingest(db: &Db, frame: &Value) {
     let Action::Message(m) = parse_frame(frame).action else {
         panic!("not a message");
     };
-    db.upsert_conversation(&m.thread_id).await.unwrap();
-    let id = db.insert_message(&m).await.unwrap().expect("a new row");
-    db.insert_text_styles(id, &m.styles).await.unwrap();
-    db.insert_mentions(id, &m.mentions).await.unwrap();
-    for (position, p) in m.previews.iter().enumerate() {
-        db.insert_link_preview(id, position, p, None).await.unwrap();
-    }
+    db.store_message(&m, &StoredFiles::default())
+        .await
+        .unwrap()
+        .expect("a new row");
 }
 
 #[tokio::test]
@@ -572,7 +569,7 @@ async fn a_message_is_never_stored_without_its_parts() {
     let Action::Message(m) = parse_frame(&frame).action else {
         panic!("a message");
     };
-    let stored = signal_archiver::db::StoredFiles {
+    let stored = StoredFiles {
         previews: vec![],
         attachments: vec![Some("/attachments/a".into())],
     };

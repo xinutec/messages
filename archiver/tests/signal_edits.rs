@@ -4,7 +4,7 @@
 //!
 //! Skips when `SIGNAL_TEST_DATABASE_URL` is unset, and refuses to skip in CI.
 
-use signal_archiver::db::Db;
+use signal_archiver::db::{Db, StoredFiles};
 use signal_archiver::parse::{Edit, Message, ThreadId};
 use sqlx::mysql::{MySqlPool, MySqlPoolOptions};
 
@@ -60,14 +60,14 @@ async fn an_edit_of_an_edit_is_filed_against_the_original() {
     let sent = 1_700_000_000_000 + pid * 1_000;
     let (first, second) = (sent + 10, sent + 20);
 
-    db.insert_message(&original(&sender, sent)).await.unwrap();
-    db.mark_edited(&sender, sent).await.unwrap();
-    db.insert_edit(&edit(&thread, &sender, first, "second words", sent))
+    db.store_message(&original(&sender, sent), &StoredFiles::default())
+        .await
+        .unwrap();
+    db.store_edit(&edit(&thread, &sender, first, "second words", sent))
         .await
         .unwrap();
     // Signal names the edit it replaces, not the original.
-    db.mark_edited(&sender, first).await.unwrap();
-    db.insert_edit(&edit(&thread, &sender, second, "third words", first))
+    db.store_edit(&edit(&thread, &sender, second, "third words", first))
         .await
         .unwrap();
 
@@ -92,7 +92,9 @@ async fn an_edit_lands_with_its_styles_and_flags_its_original() {
     let thread = ThreadId::Dm(sender.clone());
     let sent = 1_700_000_500_000 + pid * 1_000;
 
-    db.insert_message(&original(&sender, sent)).await.unwrap();
+    db.store_message(&original(&sender, sent), &StoredFiles::default())
+        .await
+        .unwrap();
     let mut e = edit(&thread, &sender, sent + 10, "bold words", sent);
     e.styles.push(signal_archiver::parse::TextStyle {
         style: "BOLD".to_owned(),

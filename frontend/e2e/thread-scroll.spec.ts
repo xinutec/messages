@@ -257,3 +257,25 @@ test("the floating day shows while scrolling and fades after", async ({ page }) 
   await page.waitForTimeout(1600);
   await expect(pill).not.toHaveClass(/shown/);
 });
+
+// IRC logs only the minute, so a busy one holds more lines than a phone shows.
+// A search hit late in it must land on its own line, not at the minute's start.
+test("a hit late in a busy minute lands on itself @ phone width", async ({ page }) => {
+  const MINUTE = Date.UTC(2026, 2, 3, 17, 2, 0);
+  const line = (id: string) => testMessage({ id, ts: MINUTE, sender: "alice", body: `line ${id}` });
+  await page.route("**/api/**", (r) => r.fulfill({ status: 204, body: "" }));
+  await page.route("**/api/me", (r) => r.fulfill({ json: ME }));
+  await page.route("**/api/conversations", (r) => r.fulfill({ json: CONVERSATIONS }));
+  await page.route("**/api/conversations/**/messages**", async (route) => {
+    const at = new URL(route.request().url()).searchParams.get("dir") === "at";
+    const messages = at
+      ? [line("hit"), ...pageAt("after", MINUTE + 60_000, 49)]
+      : [...pageAt("before", MINUTE - 3_600_000, 10), ...Array.from({ length: 40 }, (_, k) => line(`same${k}`))];
+    await route.fulfill({
+      json: { messages, has_more: true, next_cursor: "older-c", prev_cursor: "newer-c" } satisfies MessagesPage,
+    });
+  });
+  await page.goto("/conversation/signal/dm:a?at=1_1");
+  await expect(page.locator('[data-id="hit"]')).toHaveClass(/landed/);
+  await expect(page.locator('[data-id="hit"]')).toBeInViewport();
+});

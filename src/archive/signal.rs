@@ -14,6 +14,38 @@ use super::*;
 /// wherever messages are shown or counted.
 const GROUP_CALL: &str = "started a group call";
 
+/// The rows a thread shows, for the `messages` alias `$m`: not a profile key
+/// handed over, and of a group call only its first update ([`GROUP_CALL`]).
+/// Counted, listed and paged by this one rule, or the list disagrees with the
+/// thread.
+macro_rules! shown {
+    ($m:literal) => {
+        concat!(
+            "NOT (",
+            $m,
+            ".event <=> 'profile_key')
+             AND (",
+            $m,
+            ".group_call_era IS NULL OR NOT EXISTS (
+                      SELECT 1 FROM messages g
+                       WHERE g.thread_id = ",
+            $m,
+            ".thread_id
+                         AND g.group_call_era = ",
+            $m,
+            ".group_call_era
+                         AND (g.server_ts < ",
+            $m,
+            ".server_ts
+                              OR (g.server_ts = ",
+            $m,
+            ".server_ts AND g.id < ",
+            $m,
+            ".id))))"
+        )
+    };
+}
+
 /// What a pin or an unpin did, naming the message it points at when the
 /// archive holds it; `None` for an act the thread does not show.
 fn pin_text(event: &str, pinned: Option<String>) -> Option<String> {
@@ -39,7 +71,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
     // deleted for everyone (the list still says so). A read receipt on a message someone
     // else sent can only be mine, synced from the phone. Before the first receipt
     // was captured nothing can be told, so nothing older counts.
-    let signal = sqlx::query(
+    let signal = sqlx::query(concat!(
         r"SELECT c.thread_id AS id, c.type AS kind, c.name AS name,
                  COALESCE(s.cnt, 0) AS cnt, s.last_msg_ts AS last_ts,
                  COALESCE(rv.id, l.id) AS last_id, l.deleted AS last_deleted, l.is_outgoing AS last_out,
@@ -51,22 +83,14 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
                  (SELECT COUNT(*) FROM messages u
                    WHERE u.thread_id = c.thread_id AND u.is_outgoing = 0
                      AND u.edit_of_ts IS NULL AND u.deleted = 0
-                     AND NOT (u.event <=> 'profile_key')
-                     AND (u.group_call_era IS NULL OR NOT EXISTS (
-                         SELECT 1 FROM messages g
-                          WHERE g.thread_id = u.thread_id AND g.group_call_era = u.group_call_era
-                            AND (g.server_ts < u.server_ts OR (g.server_ts = u.server_ts AND g.id < u.id))))
+                     AND ", shown!("u"), r"
                      AND u.server_ts > GREATEST(COALESCE(rd.read_ts, 0), rs.since_ms)) AS unread
           FROM conversations c
           LEFT JOIN (
               SELECT m.thread_id, COUNT(CASE WHEN m.edit_of_ts IS NULL THEN m.id END) AS cnt,
                      MAX(CASE WHEN m.edit_of_ts IS NULL THEN m.server_ts END) AS last_msg_ts
               FROM messages m
-              WHERE NOT (m.event <=> 'profile_key')
-                AND (m.group_call_era IS NULL OR NOT EXISTS (
-                       SELECT 1 FROM messages g
-                        WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
-                          AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
+              WHERE ", shown!("m"), r"
               GROUP BY m.thread_id
           ) s ON s.thread_id = c.thread_id
           LEFT JOIN messages l
@@ -90,7 +114,7 @@ pub(super) async fn conversations(pool: &MySqlPool) -> Result<Vec<Conversation>>
               FROM signal_receipts
           ) rs
           ORDER BY l.id DESC",
-    )
+    ))
     .fetch_all(pool)
     .await?;
     let mut seen = std::collections::HashSet::new();
@@ -166,11 +190,7 @@ macro_rules! signal_page {
                 AND p.sender_uuid = m.event_target_author AND p.edit_of_ts IS NULL
           WHERE m.thread_id = ?
             AND m.edit_of_ts IS NULL
-            AND NOT (m.event <=> 'profile_key')
-            AND (m.group_call_era IS NULL OR NOT EXISTS (
-                     SELECT 1 FROM messages g
-                      WHERE g.thread_id = m.thread_id AND g.group_call_era = m.group_call_era
-                        AND (g.server_ts < m.server_ts OR (g.server_ts = m.server_ts AND g.id < m.id))))
+            AND ", shown!("m"), r"
             AND (? IS NULL OR m.server_ts ",
             $later,
             r" ? OR (m.server_ts = ? AND m.id ",

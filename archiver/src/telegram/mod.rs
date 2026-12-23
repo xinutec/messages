@@ -49,3 +49,20 @@ pub fn peer_name(peer: &Peer) -> Option<String> {
         other => other.name().map(str::to_owned),
     }
 }
+
+/// Do `one` for every item, whatever fails along the way, and say whether
+/// anything did. One conversation's history failing must not end the feed, whose
+/// live stream shares the process: it waits for the next sweep.
+pub async fn each_or_later<T, F: Future<Output = anyhow::Result<()>>>(
+    items: Vec<T>,
+    mut one: impl FnMut(T) -> F,
+) -> bool {
+    let mut failed = false;
+    for item in items {
+        if let Err(e) = one(item).await {
+            tracing::error!("{e:#}; trying again next sweep");
+            failed = true;
+        }
+    }
+    failed
+}

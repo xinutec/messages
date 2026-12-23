@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::db::{Db, SignalSend};
+use crate::db::{Db, SignalSend, StoredFiles};
 use crate::parse::ThreadId;
 
 /// How `/v2/send` names a thread: a DM by the contact's uuid, a group by
@@ -193,8 +193,7 @@ async fn archive(db: &Db, send: &SignalSend, ts: i64) -> anyhow::Result<()> {
         group_call: None,
         event: None,
     };
-    db.upsert_conversation(&m.thread_id).await?;
-    if let Some(id) = db.insert_message(&m).await? {
+    if let Some(id) = db.store_message(&m, &StoredFiles::default()).await? {
         db.mark_sent_here(id).await?;
     }
     Ok(())

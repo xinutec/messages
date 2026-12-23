@@ -68,8 +68,9 @@ export class ThreadWindow {
 
   /** Whether the reader is following the end of the conversation. Changed only
    *  by the reader's own scrolling (`noteReaderAt`) and by the thread placing
-   *  the view (`scrollToBottom`, `scrollToTs`): a resize, a picture loading or
-   *  the thread's own re-anchoring moves the view without moving the reader.
+   *  the view (`scrollToBottom`, `scrollToMessage`, `scrollToTs`): a resize, a
+   *  picture loading or the thread's own re-anchoring moves the view without
+   *  moving the reader.
    *  Starts true: a conversation opens at its latest message. */
   private following = true;
 
@@ -268,13 +269,25 @@ export class ThreadWindow {
     this.place(this.host.scrollHeight);
   }
 
+  /** Put a message at the top of the view: a landing, by id, since the lines of
+   *  a busy IRC minute share one timestamp. */
+  scrollToMessage(id: string): void {
+    this.scrollToEl(this.msgEls().find((e) => e.dataset['id'] === id));
+  }
+
+  /** Put the first message at or after `ts` at the top of the view, else the
+   *  oldest: a place remembered as a time (`?from`). */
   scrollToTs(ts: number): void {
-    // Landing mid-history is not following, whether or not `ts` is rendered.
+    const els = this.msgEls();
+    this.scrollToEl(els.find((e) => Number(e.dataset['ts']) >= ts) ?? els[0]);
+  }
+
+  private scrollToEl(el: HTMLElement | undefined): void {
+    // Landing mid-history is not following, whether or not it is rendered.
     this.following = false;
+    if (!el) return;
     const hostTop = this.host.getBoundingClientRect().top;
-    const target = this.msgEls().find((e) => Number(e.dataset['ts']) >= ts) ?? this.msgEls()[0];
-    if (!target) return;
-    this.place(this.host.scrollTop + target.getBoundingClientRect().top - hostTop);
+    this.place(this.host.scrollTop + el.getBoundingClientRect().top - hostTop);
   }
 
   /** Keep the conversation's end visible when the scroll container resizes: the

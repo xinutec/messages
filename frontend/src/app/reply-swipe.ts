@@ -2,6 +2,8 @@
 
 import { signal } from '@angular/core';
 
+import { messageAt } from './selection';
+
 /** How far right a finger must drag a bubble before letting go answers it. */
 export const REPLY_AT_PX = 60;
 /** How far the bubble follows the finger. */
@@ -75,9 +77,4 @@ export class ReplySwipe {
     this.drag = null;
     this.offset.set(null);
   }
-}
-
-function messageAt(e: Event): string | undefined {
-  const at = e.target instanceof Element ? e.target : null;
-  return at?.closest<HTMLElement>('.msg[data-id]')?.dataset['id'];
 }

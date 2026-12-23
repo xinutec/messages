@@ -41,6 +41,11 @@ pub fn options_from_env() -> Result<MySqlConnectOptions> {
         .password(&var("DB_PASSWORD")?))
 }
 
+/// A note cut to its `VARCHAR(255)` column, which would refuse a longer one.
+fn fit_note(note: &str) -> String {
+    note.chars().take(255).collect()
+}
+
 /// Rows per statement, well inside MySQL's 65,535-placeholder cap.
 const INSERT_CHUNK: usize = 1_000;
 

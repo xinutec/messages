@@ -34,11 +34,6 @@ id_type!(
 );
 
 id_type!(
-    /// A `telegram_messages` row.
-    TgRowId(i64)
-);
-
-id_type!(
     /// A queued Telegram send (`telegram_outbox.id`).
     TgSendId(i64)
 );

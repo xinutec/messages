@@ -55,7 +55,7 @@ use signal_archiver::db::{
 use signal_archiver::ids::{TgMsgId, TgPeerId};
 use signal_archiver::telegram::map::{self, Row};
 use signal_archiver::telegram::session::DbSession;
-use signal_archiver::telegram::{ConvKind, peer_name};
+use signal_archiver::telegram::{ConvKind, each_or_later, peer_name};
 use sqlx::Row as _;
 
 /// How often a changed session is written back. Losing up to this much costs a
@@ -463,7 +463,7 @@ impl Names {
 const RECAPTURE_PAGE: u32 = 100;
 
 /// Re-read every stored message so columns added after it landed get filled by
-/// `store_telegram_message`'s enrichment. The backfill never revisits a
+/// `Db::store_telegram`'s enrichment. The backfill never revisits a
 /// completed conversation, so this is the only way to fill them.
 ///
 /// A message Telegram no longer has comes back as a hole and is skipped, not
@@ -1178,19 +1178,16 @@ async fn backfill(client: &Client, db: &Db, cfg: &Cfg, self_id: TgPeerId) -> Res
             tokio::time::sleep(IDLE_SWEEP).await;
             continue;
         }
-        // One conversation's history failing must not end the feed, whose live
-        // stream shares the process: it waits for the next sweep.
-        let mut failed = false;
-        for (id, peer_ref) in pending {
+        let failed = each_or_later(pending, |(id, peer_ref)| async move {
             let from = db
                 .telegram_backfill_state(id)
                 .await?
                 .and_then(|state| state.oldest_seen);
-            if let Err(e) = walk(client, db, cfg, self_id, id, peer_ref, from).await {
-                tracing::error!("conversation {id}'s history: {e:#}; trying again next sweep");
-                failed = true;
-            }
-        }
+            walk(client, db, cfg, self_id, id, peer_ref, from)
+                .await
+                .with_context(|| format!("conversation {id}'s history"))
+        })
+        .await;
         if failed {
             tokio::time::sleep(FAILED_SWEEP).await;
         }

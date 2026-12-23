@@ -241,3 +241,20 @@ test.describe("on a touch screen", () => {
     await expect(page.getByText("3 selected")).toBeVisible();
   });
 });
+
+// A reply starts from the same bar: at a desk a drag selects text, so there is
+// no swipe. One message can be answered, several cannot.
+test("one picked message can be answered from the bar", async ({ page }) => {
+  await openThread(page);
+  await page.locator('.msg[data-id="a"]').click({ button: "right" });
+  const reply = page.getByRole("button", { name: "Reply" });
+  await expect(reply).toBeVisible();
+  await page.locator('.msg[data-id="b"]').click();
+  await expect(reply).toHaveCount(0);
+  await page.locator('.msg[data-id="b"]').click();
+  await reply.click();
+  // Picking is over, and the box is addressed and ready to type in.
+  await expect(page.locator(".messages.picking")).toHaveCount(0);
+  await expect(page.locator("textarea")).toBeFocused();
+  await expect(page.locator("textarea")).toHaveValue("user: ");
+});

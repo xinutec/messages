@@ -108,7 +108,8 @@ export class Picking {
   }
 }
 
-function messageAt(e: Event): string | undefined {
+/** The id of the message an event landed on, or in. */
+export function messageAt(e: Event): string | undefined {
   const at = e.target instanceof Element ? e.target : null;
   return at?.closest<HTMLElement>('.msg[data-id]')?.dataset['id'];
 }

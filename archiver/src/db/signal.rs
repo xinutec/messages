@@ -5,7 +5,7 @@
 use anyhow::Result;
 use sqlx::{Connection, MySqlConnection};
 
-use super::Db;
+use super::{Db, fit_note};
 use crate::ids::{SignalPreviewId, SignalRowId, SignalSendId};
 use crate::parse::ThreadId;
 
@@ -40,10 +40,6 @@ async fn record_contact_name(conn: &mut MySqlConnection, uuid: &str, name: &str)
 }
 
 impl Db {
-    pub async fn upsert_conversation(&self, thread: &ThreadId) -> Result<()> {
-        upsert_conversation(&mut *self.pool.acquire().await?, thread).await
-    }
-
     /// Set a conversation's display name (DM contact name or group title). No-op
     /// for an empty name.
     pub async fn set_conversation_name(&self, thread_id: &ThreadId, name: &str) -> Result<()> {
@@ -147,11 +143,6 @@ impl Db {
         Ok(n > 0)
     }
 
-    /// Insert a message, returning its row id, or `None` for a duplicate.
-    pub async fn insert_message(&self, m: &crate::parse::Message) -> Result<Option<SignalRowId>> {
-        insert_message(&mut *self.pool.acquire().await?, m).await
-    }
-
     /// Whether a message from `sender` at `server_ts` is already archived: a
     /// re-delivered frame, whose attachments need no second download.
     pub async fn has_message(&self, sender: &str, server_ts: i64) -> Result<bool> {
@@ -207,18 +198,6 @@ impl Db {
         Ok(res.rows_affected())
     }
 
-    /// Flag an archived original as edited (content kept; edits are separate rows).
-    /// Returns rows marked (0 if we never archived the original).
-    pub async fn mark_edited(&self, sender_uuid: &str, target_ts: i64) -> Result<u64> {
-        mark_edited(&mut *self.pool.acquire().await?, sender_uuid, target_ts).await
-    }
-
-    /// Store an edited version as its own row, linked to the original via
-    /// `edit_of_ts`, also when Signal named an earlier edit.
-    pub async fn insert_edit(&self, e: &crate::parse::Edit) -> Result<Option<SignalRowId>> {
-        insert_edit(&mut *self.pool.acquire().await?, e).await
-    }
-
     /// An edit and everything it carries, in one transaction, as
     /// [`Self::store_message`] stores a message: the original flagged, the new
     /// version with its styles and mentions. Returns the originals flagged.
@@ -232,43 +211,6 @@ impl Db {
         }
         tx.commit().await?;
         Ok(flagged)
-    }
-
-    /// Record a message row's styled runs.
-    pub async fn insert_text_styles(
-        &self,
-        message_id: SignalRowId,
-        styles: &[crate::parse::TextStyle],
-    ) -> Result<()> {
-        insert_text_styles(&mut *self.pool.acquire().await?, message_id, styles).await
-    }
-
-    /// Record who a message row's body names, and where.
-    pub async fn insert_mentions(
-        &self,
-        message_id: SignalRowId,
-        mentions: &[crate::parse::Mention],
-    ) -> Result<()> {
-        insert_mentions(&mut *self.pool.acquire().await?, message_id, mentions).await
-    }
-
-    /// Record one of a message row's link previews; `position` is its place in
-    /// the order sent, and `image_path` where its picture was stored, if it was.
-    pub async fn insert_link_preview(
-        &self,
-        message_id: SignalRowId,
-        position: usize,
-        p: &crate::parse::LinkPreview,
-        image_path: Option<&str>,
-    ) -> Result<()> {
-        insert_link_preview(
-            &mut *self.pool.acquire().await?,
-            message_id,
-            position,
-            p,
-            image_path,
-        )
-        .await
     }
 
     /// Previews whose picture is named but not stored: (preview id, attachment id).
@@ -288,21 +230,6 @@ impl Db {
             .execute(&self.pool)
             .await?;
         Ok(())
-    }
-
-    /// Record one of a message row's attachments, and where its bytes were
-    /// stored, if they were.
-    pub async fn insert_attachment(
-        &self,
-        message_id: SignalRowId,
-        a: &crate::parse::Attachment,
-        stored_path: Option<&str>,
-    ) -> Result<()> {
-        insert_attachment(&mut *self.pool.acquire().await?, message_id, a, stored_path).await
-    }
-
-    pub async fn insert_reaction(&self, r: &crate::parse::Reaction) -> Result<()> {
-        insert_reaction(&mut *self.pool.acquire().await?, r).await
     }
 
     /// A reaction and its conversation, in one transaction.
@@ -500,6 +427,7 @@ async fn upsert_conversation(conn: &mut MySqlConnection, thread: &ThreadId) -> R
     Ok(())
 }
 
+/// Insert a message, returning its row id, or `None` for a duplicate.
 async fn insert_message(
     conn: &mut MySqlConnection,
     m: &crate::parse::Message,
@@ -532,6 +460,7 @@ async fn insert_message(
     Ok((res.rows_affected() != 0).then(|| SignalRowId(res.last_insert_id())))
 }
 
+/// Record a message row's styled runs.
 async fn insert_text_styles(
     conn: &mut MySqlConnection,
     message_id: SignalRowId,
@@ -553,6 +482,7 @@ async fn insert_text_styles(
     Ok(())
 }
 
+/// Record who a message row's body names, and where.
 async fn insert_mentions(
     conn: &mut MySqlConnection,
     message_id: SignalRowId,
@@ -573,6 +503,8 @@ async fn insert_mentions(
     Ok(())
 }
 
+/// Record one of a message row's link previews; `position` is its place in
+/// the order sent, and `image_path` where its picture was stored, if it was.
 async fn insert_link_preview(
     conn: &mut MySqlConnection,
     message_id: SignalRowId,
@@ -600,6 +532,8 @@ async fn insert_link_preview(
     Ok(())
 }
 
+/// Record one of a message row's attachments, and where its bytes were
+/// stored, if they were.
 async fn insert_attachment(
     conn: &mut MySqlConnection,
     message_id: SignalRowId,
@@ -656,10 +590,6 @@ pub struct SignalQuote {
     pub ts: i64,
     pub author: String,
     pub text: Option<String>,
-}
-
-fn fit_note(note: &str) -> String {
-    note.chars().take(255).collect()
 }
 
 // An edit's and a reaction's writes, on the caller's connection, so

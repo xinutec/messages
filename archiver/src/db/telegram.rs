@@ -4,8 +4,8 @@
 use anyhow::Result;
 use sqlx::{AssertSqlSafe, MySqlConnection};
 
-use super::Db;
-use crate::ids::{TgDocumentId, TgMsgId, TgPeerId, TgRowId, TgSendId};
+use super::{Db, fit_note};
+use crate::ids::{TgDocumentId, TgMsgId, TgPeerId, TgSendId};
 
 impl Db {
     pub async fn upsert_telegram_conversation(
@@ -94,106 +94,6 @@ impl Db {
         }
         tx.commit().await?;
         Ok(outcome)
-    }
-
-    pub async fn ensure_telegram_conversation(
-        &self,
-        id: TgPeerId,
-        kind: crate::telegram::ConvKind,
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        ensure_telegram_conversation(&mut tx, id, kind).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Store a mapped message, keeping any text it is replacing.
-    ///
-    /// Telegram edits in place, so the old text is appended to
-    /// `telegram_message_edits` in the same transaction as the update. An
-    /// unchanged `edit_date` makes replay a no-op; one moved with the text
-    /// unchanged is a reaction, and files nothing.
-    ///
-    /// No `SELECT … FOR UPDATE`: a locking read of a missing row takes an InnoDB
-    /// gap lock, and the backfill and live stream then deadlock. The edit is a
-    /// compare-and-swap on `edited_at <=> <value read>` instead (`<=>` because
-    /// that value is NULL before the first edit); losing the race changes
-    /// nothing.
-    pub async fn store_telegram_message(
-        &self,
-        row: &crate::telegram::map::Row,
-        sender_name: Option<&str>,
-    ) -> Result<TelegramStored> {
-        let mut tx = self.pool.begin().await?;
-        let out = store_telegram_message(&mut tx, row, sender_name).await?;
-        tx.commit().await?;
-        Ok(out)
-    }
-
-    /// Set a message's reaction counts to what Telegram last reported, dating any
-    /// reaction missing from a non-empty report.
-    ///
-    /// An empty report marks nothing: Telegram omits the field both when there are
-    /// no reactions and when the delivery does not carry them. So removing the
-    /// last reaction goes unrecorded.
-    pub async fn replace_telegram_reactions(
-        &self,
-        conversation_id: TgPeerId,
-        msg_id: TgMsgId,
-        reactions: &[crate::telegram::map::Reaction],
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        replace_telegram_reactions(&mut tx, conversation_id, msg_id, reactions).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Record who reacted. Retracts only when the list is
-    /// [`complete`](crate::telegram::map::Reactions::complete): Telegram truncates
-    /// `recent_reactions` for many reactors, and dating the unnamed would invent
-    /// removals.
-    pub async fn record_telegram_reaction_authors(
-        &self,
-        conversation_id: TgPeerId,
-        msg_id: TgMsgId,
-        reactions: &crate::telegram::map::Reactions,
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        record_telegram_reaction_authors(&mut tx, conversation_id, msg_id, reactions).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Record a message's entities, dating any missing from a non-empty list. An
-    /// empty list marks nothing, for the reason given on
-    /// [`Self::replace_telegram_reactions`], unless `text_changed`: an edit
-    /// carries its whole message, so plain new words take the old runs away.
-    pub async fn replace_telegram_entities(
-        &self,
-        conversation_id: TgPeerId,
-        msg_id: TgMsgId,
-        entities: &[crate::telegram::map::Entity],
-        text_changed: bool,
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        replace_telegram_entities(&mut tx, conversation_id, msg_id, entities, text_changed).await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Record how long a call was and how it ended. The service message exists
-    /// from the call's start, so an early delivery must not erase a duration a
-    /// later one learned.
-    pub async fn record_telegram_call(
-        &self,
-        conversation_id: TgPeerId,
-        msg_id: TgMsgId,
-        call: &crate::telegram::map::Call,
-    ) -> Result<()> {
-        let mut tx = self.pool.begin().await?;
-        record_telegram_call(&mut tx, conversation_id, msg_id, call).await?;
-        tx.commit().await?;
-        Ok(())
     }
 
     /// The next batch of stored message ids to re-read, oldest first; empty when
@@ -358,24 +258,6 @@ impl Db {
         .execute(&self.pool)
         .await?;
         Ok(())
-    }
-
-    /// A reader asked for these bytes. Only `offered` or `failed` rows are queued,
-    /// so a stored file is not re-fetched and a second tap does not reset the
-    /// clock. Returns whether anything was queued.
-    pub async fn request_telegram_media(&self, row_id: TgRowId) -> Result<bool> {
-        let changed = sqlx::query(
-            "UPDATE telegram_media d
-               JOIN telegram_messages m
-                 ON m.conversation_id = d.conversation_id AND m.msg_id = d.msg_id
-                SET d.state = 'wanted', d.requested_at = CURRENT_TIMESTAMP
-              WHERE m.id = ? AND d.state IN ('offered', 'failed')",
-        )
-        .bind(row_id)
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
-        Ok(changed != 0)
     }
 
     /// What readers have asked for, oldest request first.
@@ -572,11 +454,6 @@ impl Db {
 }
 
 /// A reaction's `reaction_key`, as the generated column computes it (v17).
-/// A note cut to its `VARCHAR(255)` column, which would refuse a longer one.
-fn fit_note(note: &str) -> String {
-    note.chars().take(255).collect()
-}
-
 fn reaction_key(emoji: Option<&str>, custom_emoji_id: Option<TgDocumentId>) -> String {
     match (emoji, custom_emoji_id) {
         (Some(e), _) => e.to_string(),
@@ -597,7 +474,7 @@ pub struct TelegramSend {
     pub reply_to: Option<TgMsgId>,
 }
 
-/// What [`Db::store_telegram_message`] did.
+/// What [`Db::store_telegram`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TelegramStored {
     /// A message the archive had never seen.
@@ -700,6 +577,18 @@ async fn ensure_telegram_conversation(
     Ok(())
 }
 
+/// Store a mapped message, keeping any text it is replacing.
+///
+/// Telegram edits in place, so the old text is appended to
+/// `telegram_message_edits` in the same transaction as the update. An
+/// unchanged `edit_date` makes replay a no-op; one moved with the text
+/// unchanged is a reaction, and files nothing.
+///
+/// No `SELECT … FOR UPDATE`: a locking read of a missing row takes an InnoDB
+/// gap lock, and the backfill and live stream then deadlock. The edit is a
+/// compare-and-swap on `edited_at <=> <value read>` instead (`<=>` because
+/// that value is NULL before the first edit); losing the race changes
+/// nothing.
 async fn store_telegram_message(
     conn: &mut MySqlConnection,
     row: &crate::telegram::map::Row,
@@ -893,6 +782,12 @@ async fn store_telegram_message(
     Ok(outcome)
 }
 
+/// Set a message's reaction counts to what Telegram last reported, dating any
+/// reaction missing from a non-empty report.
+///
+/// An empty report marks nothing: Telegram omits the field both when there are
+/// no reactions and when the delivery does not carry them. So removing the
+/// last reaction goes unrecorded.
 async fn replace_telegram_reactions(
     conn: &mut MySqlConnection,
     conversation_id: TgPeerId,
@@ -945,6 +840,10 @@ async fn replace_telegram_reactions(
     Ok(())
 }
 
+/// Record who reacted. Retracts only when the list is
+/// [`complete`](crate::telegram::map::Reactions::complete): Telegram truncates
+/// `recent_reactions` for many reactors, and dating the unnamed would invent
+/// removals.
 async fn record_telegram_reaction_authors(
     conn: &mut MySqlConnection,
     conversation_id: TgPeerId,
@@ -1003,6 +902,10 @@ async fn record_telegram_reaction_authors(
     Ok(())
 }
 
+/// Record a message's entities, dating any missing from a non-empty list. An
+/// empty list marks nothing, for the reason given on
+/// [`replace_telegram_reactions`], unless `text_changed`: an edit
+/// carries its whole message, so plain new words take the old runs away.
 async fn replace_telegram_entities(
     conn: &mut MySqlConnection,
     conversation_id: TgPeerId,
@@ -1065,6 +968,9 @@ async fn replace_telegram_entities(
     Ok(())
 }
 
+/// Record how long a call was and how it ended. The service message exists
+/// from the call's start, so an early delivery must not erase a duration a
+/// later one learned.
 async fn record_telegram_call(
     conn: &mut MySqlConnection,
     conversation_id: TgPeerId,
