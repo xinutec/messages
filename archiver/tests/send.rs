@@ -61,6 +61,23 @@ fn a_reply_carries_the_quote_signal_wants() {
     assert!(plain.get("quote_timestamp").is_none());
 }
 
+/// In a group the account is a member too. Unless told not to,
+/// signal-cli-rest-api has it sent the message as any member is, and the phone
+/// shows it as somebody else's rather than as sent by its owner.
+#[test]
+fn a_group_send_does_not_reach_its_own_sender_as_a_message() {
+    let body = request_body(
+        "+10000000000",
+        &SignalSend {
+            id: SignalSendId(1),
+            thread: group(),
+            text: "hello all".into(),
+            quote: None,
+        },
+    );
+    assert_eq!(body["notify_self"], false);
+}
+
 #[test]
 fn a_201_with_a_timestamp_is_sent() {
     assert_eq!(

@@ -30,6 +30,10 @@ pub fn request_body(number: &str, send: &SignalSend) -> Value {
         "number": number,
         "recipients": [recipient(&send.thread)],
         "message": send.text,
+        // Said, because the default is true: a group's members include this
+        // account, whose phone would then get the message as an incoming one
+        // instead of the "sent by you" copy its other devices get.
+        "notify_self": false,
     });
     if let Some(q) = &send.quote {
         body["quote_timestamp"] = json!(q.ts);
