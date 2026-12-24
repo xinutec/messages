@@ -10,6 +10,7 @@
 //! queueing insert reads it from `telegram_conversations`, so a request cannot
 //! address anyone else, nor post to a broadcast.
 
+use crate::ids::{TgPeerId, TgRowId, TgSendId};
 use anyhow::Result;
 use sqlx::MySqlPool;
 
@@ -20,9 +21,9 @@ pub async fn queue(
     pool: &MySqlPool,
     conversation: &str,
     text: &str,
-    reply_to: Option<i64>,
-) -> Result<Option<crate::ids::SendId>> {
-    let Ok(id) = conversation.parse::<i64>() else {
+    reply_to: Option<TgRowId>,
+) -> Result<Option<TgSendId>> {
+    let Ok(id) = conversation.parse().map(TgPeerId) else {
         return Ok(None);
     };
     // The row is looked up in this conversation, so a reply cannot reach into
@@ -44,7 +45,5 @@ pub async fn queue(
     if queued.rows_affected() != 1 {
         return Ok(None);
     }
-    Ok(Some(crate::ids::SendId(i64::try_from(
-        queued.last_insert_id(),
-    )?)))
+    Ok(Some(TgSendId(i64::try_from(queued.last_insert_id())?)))
 }

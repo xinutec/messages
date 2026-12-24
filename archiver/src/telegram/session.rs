@@ -5,7 +5,6 @@
 //! Not `grammers-session`'s SQLite storage, whose `libsql` dependency needs a C
 //! toolchain in the image.
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
@@ -54,10 +53,14 @@ impl std::fmt::Display for SessionError {
 }
 
 impl DbSession {
-    /// A session with nothing in it, as [`Self::load`] returns with no row.
+    /// A session with nothing in it.
     pub fn empty() -> Self {
+        Self::holding(SessionData::default())
+    }
+
+    fn holding(data: SessionData) -> Self {
         Self {
-            data: Mutex::new(SessionData::default()),
+            data: Mutex::new(data),
             dirty: AtomicBool::new(false),
         }
     }
@@ -80,28 +83,18 @@ impl DbSession {
                 .fetch_optional(pool)
                 .await
                 .context("reading telegram_session")?;
-        let data = match stored {
-            None => SessionData::default(),
-            Some(json) => {
-                let p: Persisted = serde_json::from_str(&json)
-                    // Fatal: starting fresh would force a rate-limited re-login.
-                    .context("telegram_session holds a document this build cannot read")?;
-                let mut data = SessionData {
-                    home_dc: p.home_dc,
-                    dc_options: p.dc_options.into_iter().map(|o| (o.id, o)).collect(),
-                    peer_infos: HashMap::new(),
-                    updates_state: p.updates,
-                };
-                for peer in p.peers {
-                    data.peer_infos.insert(peer.id(), peer);
-                }
-                data
-            }
+        let Some(json) = stored else {
+            return Ok(Self::empty());
         };
-        Ok(Self {
-            data: Mutex::new(data),
-            dirty: AtomicBool::new(false),
-        })
+        let p: Persisted = serde_json::from_str(&json)
+            // Fatal: starting fresh would force a rate-limited re-login.
+            .context("telegram_session holds a document this build cannot read")?;
+        Ok(Self::holding(SessionData {
+            home_dc: p.home_dc,
+            dc_options: p.dc_options.into_iter().map(|o| (o.id, o)).collect(),
+            peer_infos: p.peers.into_iter().map(|peer| (peer.id(), peer)).collect(),
+            updates_state: p.updates,
+        }))
     }
 
     /// Write the session back if anything has changed since the last flush.

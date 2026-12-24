@@ -171,25 +171,6 @@ impl Db {
         Ok(done.rows_affected() != 0)
     }
 
-    /// The furthest mark the archive holds for one conversation and direction, and
-    /// when it was first seen. `None` when nothing has been read.
-    pub async fn telegram_read_mark(
-        &self,
-        conversation_id: TgPeerId,
-        direction: TelegramReadDirection,
-    ) -> Result<Option<(i32, i64)>> {
-        let row: Option<(i32, i64)> = sqlx::query_as(
-            "SELECT max_id, UNIX_TIMESTAMP(observed_at) FROM telegram_read_marks
-              WHERE conversation_id = ? AND direction = ?
-              ORDER BY max_id DESC LIMIT 1",
-        )
-        .bind(conversation_id)
-        .bind(direction.as_str())
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row)
-    }
-
     /// Whether this message's bytes are already accounted for, in any state, so
     /// the eager pass can skip it.
     pub async fn telegram_media_known(
@@ -415,7 +396,7 @@ impl Db {
     /// skips every conversation in the channel id space, whatever its kind.
     pub async fn mark_telegram_deleted(
         &self,
-        msg_ids: &[i32],
+        msg_ids: &[TgMsgId],
         scope: TelegramDeleteScope,
     ) -> Result<u64> {
         if msg_ids.is_empty() {
@@ -442,7 +423,7 @@ impl Db {
                       WHERE msg_id = ? AND conversation_id > ?",
                     )
                     .bind(id)
-                    .bind(crate::telegram::map::CHANNEL_ID_OFFSET)
+                    .bind(TgPeerId(crate::telegram::map::CHANNEL_ID_OFFSET))
                     .execute(&self.pool)
                     .await?
                 }

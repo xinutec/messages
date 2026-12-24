@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::{MySqlPool, Row};
 
 use crate::archive::{Origin, excerpt, s_to_ms};
+use crate::ids::{SignalRowId, TgRowId};
 
 /// Which messages a switch is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -87,11 +88,11 @@ pub struct Notifications {
 }
 
 /// The newest message id each source had settled at the last poll.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Cursor {
     pub irc: i64,
-    pub signal: i64,
-    pub telegram: i64,
+    pub signal: SignalRowId,
+    pub telegram: TgRowId,
     pub gchat: i64,
 }
 
@@ -100,8 +101,8 @@ impl Cursor {
         let mut ids = s.split('.').map(|p| p.parse::<i64>().ok());
         let cursor = Cursor {
             irc: ids.next()??,
-            signal: ids.next()??,
-            telegram: ids.next()??,
+            signal: SignalRowId(ids.next()??),
+            telegram: TgRowId(ids.next()??),
             gchat: ids.next()??,
         };
         ids.next().is_none().then_some(cursor)
@@ -213,8 +214,8 @@ async fn settled(pool: &MySqlPool, table: &'static str, from: Option<i64>) -> Re
 pub async fn since(pool: &MySqlPool, cursor: Option<Cursor>) -> Result<Notifications> {
     let to = Cursor {
         irc: settled(pool, "irc_messages", cursor.map(|c| c.irc)).await?,
-        signal: settled(pool, "messages", cursor.map(|c| c.signal)).await?,
-        telegram: settled(pool, "telegram_messages", cursor.map(|c| c.telegram)).await?,
+        signal: SignalRowId(settled(pool, "messages", cursor.map(|c| c.signal.0)).await?),
+        telegram: TgRowId(settled(pool, "telegram_messages", cursor.map(|c| c.telegram.0)).await?),
         gchat: settled(pool, "gchat_messages", cursor.map(|c| c.gchat)).await?,
     };
     let Some(from) = cursor else {
@@ -316,8 +317,8 @@ async fn irc(
 
 async fn signal(
     pool: &MySqlPool,
-    from: i64,
-    to: i64,
+    from: SignalRowId,
+    to: SignalRowId,
     wants: &impl Fn(Origin, NotifyKind) -> bool,
 ) -> Result<Vec<Notification>> {
     // Every message I send carries the one uuid of this account.
@@ -372,7 +373,7 @@ async fn signal(
     Ok(out)
 }
 
-async fn telegram(pool: &MySqlPool, from: i64, to: i64) -> Result<Vec<Notification>> {
+async fn telegram(pool: &MySqlPool, from: TgRowId, to: TgRowId) -> Result<Vec<Notification>> {
     let rows = sqlx::query(
         "SELECT m.conversation_id AS conversation_id, c.name AS name,
                 m.sender_name AS sender, m.text AS text, m.sent_at AS sent_at

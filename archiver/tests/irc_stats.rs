@@ -51,7 +51,9 @@ async fn triggers_maintain_the_conversation_stats() {
     };
 
     // `connect` applies outstanding migrations, triggers included.
-    let db = Db::connect(&url).await.expect("migrations apply");
+    let db = Db::connect_with(url.parse().expect("a database URL"))
+        .await
+        .expect("migrations apply");
     let pool = MySqlPoolOptions::new()
         .max_connections(2)
         .connect(&url)

@@ -98,7 +98,10 @@ use sqlx::mysql::MySqlPoolOptions;
 use sqlx::{AssertSqlSafe, MySqlPool};
 
 use messages::config::Config;
-use messages::ids::{ApiId, SendId, SignalAttachmentId, SignalPreviewId, TgRowId, TranscriptId};
+use messages::ids::{
+    ApiId, SignalAttachmentId, SignalPreviewId, SignalRowId, SignalSendId, TgRowId, TgSendId,
+    TranscriptId,
+};
 use messages::irc_send::IrcSender;
 use messages::state::AppState;
 
@@ -159,7 +162,7 @@ async fn seed(pool: &MySqlPool) {
     }
     // The archiver owns these tables, so its own migrations make them, not a copy.
     let url = database::database_url().expect("seeded only when the tests run");
-    signal_archiver::db::Db::connect(&url)
+    signal_archiver::db::Db::connect_with(url.parse().expect("a database URL"))
         .await
         .expect("the archiver's schema");
     for stmt in gchat_ddl() {
@@ -1143,9 +1146,10 @@ async fn a_sent_message_and_its_later_import_are_one_row() {
     let line = sent.logged.as_ref().unwrap();
     let date = irclog::Date::parse_iso(&line.file_date).unwrap();
     let entry = irclog::parse_line(date, &line.line).unwrap();
-    let importer = signal_archiver::db::Db::connect(&database::database_url().unwrap())
-        .await
-        .unwrap();
+    let importer =
+        signal_archiver::db::Db::connect_with(database::database_url().unwrap().parse().unwrap())
+            .await
+            .unwrap();
     let added = importer
         .insert_irc_lines(
             signal_archiver::ids::IrcConversationId(u64::try_from(carol).unwrap()),
@@ -3524,7 +3528,7 @@ async fn a_telegram_reply_answers_a_message_in_the_same_conversation() {
         .unwrap()
     };
     let hoi = row_of(4242, 10).await;
-    let queued = queue(&pool, "4242", "yes", Some(hoi))
+    let queued = queue(&pool, "4242", "yes", Some(TgRowId(hoi)))
         .await
         .unwrap()
         .unwrap();
@@ -3538,14 +3542,14 @@ async fn a_telegram_reply_answers_a_message_in_the_same_conversation() {
 
     let elsewhere = row_of(-1_000_000_000_055, 3).await;
     assert!(
-        queue(&pool, "4242", "yes", Some(elsewhere))
+        queue(&pool, "4242", "yes", Some(TgRowId(elsewhere)))
             .await
             .unwrap()
             .is_none(),
         "a message in another conversation"
     );
     assert!(
-        queue(&pool, "4242", "yes", Some(i64::MAX))
+        queue(&pool, "4242", "yes", Some(TgRowId(i64::MAX)))
             .await
             .unwrap()
             .is_none(),
@@ -3591,7 +3595,7 @@ async fn a_signal_send_is_queued_for_a_held_thread_and_replies_within_it() {
     );
 
     let (row, ts) = first_in("dm:alice").await;
-    let queued = queue(&pool, "dm:alice", "yes", Some(row))
+    let queued = queue(&pool, "dm:alice", "yes", Some(SignalRowId(row)))
         .await
         .unwrap()
         .unwrap();
@@ -3605,7 +3609,7 @@ async fn a_signal_send_is_queued_for_a_held_thread_and_replies_within_it() {
 
     let (elsewhere, _) = first_in("group:g1").await;
     assert!(
-        queue(&pool, "dm:alice", "yes", Some(elsewhere))
+        queue(&pool, "dm:alice", "yes", Some(SignalRowId(elsewhere)))
             .await
             .unwrap()
             .is_none(),
@@ -3620,10 +3624,10 @@ async fn a_signal_send_reports_the_ingesters_answer() {
     let Some(pool) = seeded_pool().await else {
         return;
     };
-    use messages::outbox::{Outbox, Outcome, wait_for};
+    use messages::outbox::{Outcome, Queued, wait_for};
     use messages::signal_send::queue;
     let patience = std::time::Duration::from_millis(600);
-    let answer = async |row: SendId, archived: bool, note: Option<&str>| {
+    let answer = async |row: SignalSendId, archived: bool, note: Option<&str>| {
         sqlx::query("UPDATE signal_outbox SET state = 'sent', archived = ?, note = ? WHERE id = ?")
             .bind(archived)
             .bind(note)
@@ -3636,7 +3640,7 @@ async fn a_signal_send_reports_the_ingesters_answer() {
     let row = queue(&pool, "group:g1", "hi", None).await.unwrap().unwrap();
     answer(row, true, Some("not delivered to +3100 (IDENTITY_FAILURE)")).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Signal, row, patience)
+        wait_for(&pool, Queued::Signal(row), patience)
             .await
             .unwrap(),
         Outcome::Sent {
@@ -3648,7 +3652,7 @@ async fn a_signal_send_reports_the_ingesters_answer() {
     let row = queue(&pool, "dm:alice", "hi", None).await.unwrap().unwrap();
     answer(row, false, None).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Signal, row, patience)
+        wait_for(&pool, Queued::Signal(row), patience)
             .await
             .unwrap(),
         Outcome::Sent {
@@ -3660,7 +3664,7 @@ async fn a_signal_send_reports_the_ingesters_answer() {
     // Never reached: withdrawn, and said so in Signal's words.
     let row = queue(&pool, "dm:alice", "hi", None).await.unwrap().unwrap();
     assert_eq!(
-        wait_for(&pool, Outbox::Signal, row, patience)
+        wait_for(&pool, Queued::Signal(row), patience)
             .await
             .unwrap(),
         Outcome::Refused("The Signal ingester did not answer; not sent.".to_owned())
@@ -3708,10 +3712,10 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     let Some(pool) = seeded_pool().await else {
         return;
     };
-    use messages::outbox::{Outbox, Outcome, wait_for};
+    use messages::outbox::{Outcome, Queued, wait_for};
     use messages::telegram_send::queue;
     let patience = std::time::Duration::from_millis(600);
-    async fn answer(pool: &MySqlPool, row: SendId, state: &str, note: Option<&str>) {
+    async fn answer(pool: &MySqlPool, row: TgSendId, state: &str, note: Option<&str>) {
         sqlx::query("UPDATE telegram_outbox SET state = ?, note = ? WHERE id = ?")
             .bind(state)
             .bind(note)
@@ -3724,7 +3728,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     let row = queue(&pool, "4242", "hi", None).await.unwrap().unwrap();
     answer(&pool, row, "sent", None).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Telegram, row, patience)
+        wait_for(&pool, Queued::Telegram(row), patience)
             .await
             .unwrap(),
         Outcome::Sent {
@@ -3736,7 +3740,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     let row = queue(&pool, "4242", "hi", None).await.unwrap().unwrap();
     answer(&pool, row, "sent", Some("sent, but not stored")).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Telegram, row, patience)
+        wait_for(&pool, Queued::Telegram(row), patience)
             .await
             .unwrap(),
         Outcome::Sent {
@@ -3748,7 +3752,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     let row = queue(&pool, "4242", "hi", None).await.unwrap().unwrap();
     answer(&pool, row, "failed", Some("telegram refused it")).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Telegram, row, patience)
+        wait_for(&pool, Queued::Telegram(row), patience)
             .await
             .unwrap(),
         Outcome::Refused("telegram refused it".to_owned())
@@ -3766,8 +3770,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     assert_eq!(
         wait_for(
             &pool,
-            Outbox::Telegram,
-            row,
+            Queued::Telegram(row),
             std::time::Duration::from_secs(5)
         )
         .await
@@ -3781,7 +3784,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
 
     let row = queue(&pool, "4242", "hi", None).await.unwrap().unwrap();
     assert!(matches!(
-        wait_for(&pool, Outbox::Telegram, row, patience)
+        wait_for(&pool, Queued::Telegram(row), patience)
             .await
             .unwrap(),
         Outcome::Refused(_)
@@ -3797,7 +3800,7 @@ async fn a_telegram_send_reports_the_feeds_answer() {
     let row = queue(&pool, "4242", "hi", None).await.unwrap().unwrap();
     answer(&pool, row, "sending", None).await;
     assert_eq!(
-        wait_for(&pool, Outbox::Telegram, row, patience)
+        wait_for(&pool, Queued::Telegram(row), patience)
             .await
             .unwrap(),
         Outcome::Unanswered

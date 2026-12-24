@@ -22,7 +22,9 @@ async fn a_second_process_waits_for_the_migration_lock_and_leaves_it_free() {
     };
     // Bring the schema up first, so the connect under test has nothing to apply
     // and its time is all waiting.
-    Db::connect(&url).await.expect("migrations apply");
+    Db::connect_with(url.parse().expect("a database URL"))
+        .await
+        .expect("migrations apply");
 
     let holder = MySqlPoolOptions::new()
         .max_connections(1)
@@ -38,7 +40,11 @@ async fn a_second_process_waits_for_the_migration_lock_and_leaves_it_free() {
 
     let migrating = tokio::spawn({
         let url = url.clone();
-        async move { Db::connect(&url).await.map(|_| ()) }
+        async move {
+            Db::connect_with(url.parse().expect("a database URL"))
+                .await
+                .map(|_| ())
+        }
     });
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert!(

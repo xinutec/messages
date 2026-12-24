@@ -47,7 +47,9 @@ async fn connect() -> Option<(Db, MySqlPool)> {
         eprintln!("SIGNAL_TEST_DATABASE_URL unset — skipping");
         return None;
     };
-    let db = Db::connect(&url).await.expect("migrations apply");
+    let db = Db::connect_with(url.parse().expect("a database URL"))
+        .await
+        .expect("migrations apply");
     let pool = MySqlPoolOptions::new()
         .max_connections(2)
         .connect(&url)
@@ -242,7 +244,7 @@ async fn a_peerless_deletion_does_not_reach_a_channel() {
     .expect("channel message");
 
     let hit = db
-        .mark_telegram_deleted(&[msg], TelegramDeleteScope::SharedSequence)
+        .mark_telegram_deleted(&[TgMsgId(msg)], TelegramDeleteScope::SharedSequence)
         .await
         .expect("delete");
     assert_eq!(hit, 1, "exactly the non-channel row, and nothing else");
@@ -254,7 +256,7 @@ async fn a_peerless_deletion_does_not_reach_a_channel() {
 
     // A channel deletion names its channel.
     let hit = db
-        .mark_telegram_deleted(&[msg], TelegramDeleteScope::Channel(id.channel))
+        .mark_telegram_deleted(&[TgMsgId(msg)], TelegramDeleteScope::Channel(id.channel))
         .await
         .expect("channel delete");
     assert_eq!(hit, 1);
@@ -292,7 +294,7 @@ async fn a_peerless_deletion_does_not_reach_a_supergroup() {
     .expect("supergroup message");
 
     let hit = db
-        .mark_telegram_deleted(&[msg], TelegramDeleteScope::SharedSequence)
+        .mark_telegram_deleted(&[TgMsgId(msg)], TelegramDeleteScope::SharedSequence)
         .await
         .expect("delete");
     assert_eq!(hit, 1, "the dm's message alone");
@@ -374,7 +376,7 @@ async fn a_deletion_keeps_the_words() {
     )
     .await
     .expect("insert");
-    db.mark_telegram_deleted(&[msg], TelegramDeleteScope::SharedSequence)
+    db.mark_telegram_deleted(&[TgMsgId(msg)], TelegramDeleteScope::SharedSequence)
         .await
         .expect("delete");
     assert_eq!(
@@ -700,6 +702,18 @@ async fn sender_name_of(pool: &MySqlPool, conversation: TgPeerId, msg_id: i32) -
 }
 
 /// `sender_name` comes from the caller's peer lookup, which can fail for reasons
+/// The furthest `outbox` mark held for a conversation, and when it was first seen.
+async fn read_mark(pool: &MySqlPool, conversation: TgPeerId) -> Option<(i32, i64)> {
+    sqlx::query_as(
+        "SELECT max_id, UNIX_TIMESTAMP(observed_at) FROM telegram_read_marks
+          WHERE conversation_id = ? AND direction = 'outbox' ORDER BY max_id DESC LIMIT 1",
+    )
+    .bind(conversation)
+    .fetch_optional(pool)
+    .await
+    .expect("read the mark")
+}
+
 /// unrelated to the message.
 #[tokio::test]
 async fn a_name_the_first_delivery_could_not_resolve_is_filled_by_a_later_one() {
@@ -748,12 +762,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
     };
     let id = ids(12);
 
-    assert_eq!(
-        db.telegram_read_mark(id.conversation, TelegramReadDirection::Outbox)
-            .await
-            .expect("read"),
-        None
-    );
+    assert_eq!(read_mark(&pool, id.conversation).await, None);
 
     assert!(
         !db.record_telegram_read_mark(id.conversation, TelegramReadDirection::Outbox, TgMsgId(0))
@@ -767,11 +776,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
             .await
             .expect("first")
     );
-    let (max_id, first_seen) = db
-        .telegram_read_mark(id.conversation, TelegramReadDirection::Outbox)
-        .await
-        .expect("read")
-        .expect("a mark");
+    let (max_id, first_seen) = read_mark(&pool, id.conversation).await.expect("a mark");
     assert_eq!(max_id, 100);
 
     // The hourly sweep restates marks.
@@ -782,9 +787,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
         "a mark already held writes nothing"
     );
     assert_eq!(
-        db.telegram_read_mark(id.conversation, TelegramReadDirection::Outbox)
-            .await
-            .expect("read"),
+        read_mark(&pool, id.conversation).await,
         Some((100, first_seen)),
         "the first sighting keeps its time"
     );
@@ -795,10 +798,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
             .expect("advance")
     );
     assert_eq!(
-        db.telegram_read_mark(id.conversation, TelegramReadDirection::Outbox)
-            .await
-            .expect("read")
-            .map(|(m, _)| m),
+        read_mark(&pool, id.conversation).await.map(|(m, _)| m),
         Some(140)
     );
     let rows: i64 = sqlx::query_scalar(
@@ -816,10 +816,7 @@ async fn a_read_mark_is_kept_per_advance_and_never_re_dated() {
             .expect("inbox")
     );
     assert_eq!(
-        db.telegram_read_mark(id.conversation, TelegramReadDirection::Outbox)
-            .await
-            .expect("read")
-            .map(|(m, _)| m),
+        read_mark(&pool, id.conversation).await.map(|(m, _)| m),
         Some(140),
         "the outbox mark is untouched by an inbox one"
     );

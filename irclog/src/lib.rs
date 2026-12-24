@@ -131,12 +131,6 @@ pub struct LogPath {
     pub date: Date,
 }
 
-impl LogPath {
-    pub fn is_channel(&self) -> bool {
-        is_channel(&self.target)
-    }
-}
-
 /// Whether a target is a channel rather than a nick: channels start with `#`
 /// or `&`, which a nick cannot.
 pub fn is_channel(target: &str) -> bool {

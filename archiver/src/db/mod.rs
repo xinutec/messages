@@ -55,11 +55,6 @@ pub struct Db {
 }
 
 impl Db {
-    /// By URL, as the tests name their database.
-    pub async fn connect(url: &str) -> Result<Self> {
-        Self::connect_with(url.parse()?).await
-    }
-
     pub async fn connect_with(options: MySqlConnectOptions) -> Result<Self> {
         let pool = MySqlPoolOptions::new()
             .max_connections(5)

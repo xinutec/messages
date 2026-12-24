@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::ids::SendId;
+use crate::ids::{SignalSendId, TgSendId};
 use anyhow::Result;
 use sqlx::MySqlPool;
 
@@ -15,21 +15,21 @@ const WAIT: Duration = Duration::from_secs(20);
 /// How often the row is read while waiting.
 const POLL: Duration = Duration::from_millis(250);
 
-/// Whose outbox.
+/// A queued send, in the outbox of the account it goes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outbox {
-    /// `telegram_outbox`, served by the Telegram feed.
-    Telegram,
-    /// `signal_outbox`, served by the Signal ingester.
-    Signal,
+pub enum Queued {
+    /// In `telegram_outbox`, served by the Telegram feed.
+    Telegram(TgSendId),
+    /// In `signal_outbox`, served by the Signal ingester.
+    Signal(SignalSendId),
 }
 
-impl Outbox {
+impl Queued {
     /// The process that answers, as the reader is told.
     fn feed(self) -> &'static str {
         match self {
-            Outbox::Telegram => "The Telegram feed",
-            Outbox::Signal => "The Signal ingester",
+            Queued::Telegram(_) => "The Telegram feed",
+            Queued::Signal(_) => "The Signal ingester",
         }
     }
 }
@@ -49,22 +49,16 @@ pub enum Outcome {
     Unanswered,
 }
 
-/// Wait for row `id` to be answered, withdrawing it if the feed never reached
-/// it.
-pub async fn wait(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Outcome> {
-    wait_for(pool, outbox, id, WAIT).await
+/// Wait for a send to be answered, withdrawing it if the feed never reached it.
+pub async fn wait(pool: &MySqlPool, send: Queued) -> Result<Outcome> {
+    wait_for(pool, send, WAIT).await
 }
 
 /// [`wait`], for `patience` rather than `WAIT`.
-pub async fn wait_for(
-    pool: &MySqlPool,
-    outbox: Outbox,
-    id: SendId,
-    patience: Duration,
-) -> Result<Outcome> {
+pub async fn wait_for(pool: &MySqlPool, send: Queued, patience: Duration) -> Result<Outcome> {
     let deadline = tokio::time::Instant::now() + patience;
     loop {
-        if let Some(outcome) = answer(pool, outbox, id).await? {
+        if let Some(outcome) = answer(pool, send).await? {
             return Ok(outcome);
         }
         if tokio::time::Instant::now() >= deadline {
@@ -73,35 +67,35 @@ pub async fn wait_for(
         tokio::time::sleep(POLL).await;
     }
     // Conditional, so it loses to a feed that has just claimed it.
-    let withdraw = match outbox {
-        Outbox::Telegram => sqlx::query(
+    let withdraw = match send {
+        Queued::Telegram(id) => sqlx::query(
             "UPDATE telegram_outbox SET state = 'failed', done_at = CURRENT_TIMESTAMP,
                     note = 'the Telegram feed did not answer; not sent'
               WHERE id = ? AND state = 'queued'",
-        ),
-        Outbox::Signal => sqlx::query(
+        )
+        .bind(id),
+        Queued::Signal(id) => sqlx::query(
             "UPDATE signal_outbox SET state = 'failed', done_at = CURRENT_TIMESTAMP,
                     note = 'the Signal ingester did not answer; not sent'
               WHERE id = ? AND state = 'queued'",
-        ),
+        )
+        .bind(id),
     };
-    if withdraw.bind(id).execute(pool).await?.rows_affected() == 1 {
+    if withdraw.execute(pool).await?.rows_affected() == 1 {
         return Ok(Outcome::Refused(format!(
             "{} did not answer; not sent.",
-            outbox.feed()
+            send.feed()
         )));
     }
-    Ok(answer(pool, outbox, id)
-        .await?
-        .unwrap_or(Outcome::Unanswered))
+    Ok(answer(pool, send).await?.unwrap_or(Outcome::Unanswered))
 }
 
-/// The answer for row `id`, or `None` while there is none. Telegram's note on a
+/// The answer to a send, or `None` while there is none. Telegram's note on a
 /// send says only that it is not archived; Signal's says who it missed, and its
 /// `archived` column says the rest.
-async fn answer(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Option<Outcome>> {
-    let (state, note, archived): (String, Option<String>, Option<bool>) = match outbox {
-        Outbox::Telegram => {
+async fn answer(pool: &MySqlPool, send: Queued) -> Result<Option<Outcome>> {
+    let (state, note, archived): (String, Option<String>, Option<bool>) = match send {
+        Queued::Telegram(id) => {
             sqlx::query_as(
                 "SELECT CAST(state AS CHAR), note, CAST(NULL AS SIGNED) FROM telegram_outbox WHERE id = ?",
             )
@@ -109,7 +103,7 @@ async fn answer(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Option<O
             .fetch_one(pool)
             .await?
         }
-        Outbox::Signal => {
+        Queued::Signal(id) => {
             sqlx::query_as("SELECT CAST(state AS CHAR), note, archived FROM signal_outbox WHERE id = ?")
                 .bind(id)
                 .fetch_one(pool)
@@ -117,12 +111,12 @@ async fn answer(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Option<O
         }
     };
     Ok(match state.as_str() {
-        "sent" => Some(match outbox {
-            Outbox::Telegram => Outcome::Sent {
+        "sent" => Some(match send {
+            Queued::Telegram(_) => Outcome::Sent {
                 archived: note.is_none(),
                 note: None,
             },
-            Outbox::Signal => Outcome::Sent {
+            Queued::Signal(_) => Outcome::Sent {
                 archived: archived == Some(true),
                 note,
             },
@@ -131,6 +125,6 @@ async fn answer(pool: &MySqlPool, outbox: Outbox, id: SendId) -> Result<Option<O
             note.unwrap_or_else(|| "not sent".to_owned()),
         )),
         "queued" | "sending" => None,
-        other => anyhow::bail!("{outbox:?} outbox holds an unknown state: {other:?}"),
+        other => anyhow::bail!("{send:?} is in an unknown state: {other:?}"),
     })
 }

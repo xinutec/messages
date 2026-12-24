@@ -46,16 +46,13 @@ fn a_path_yields_network_target_and_date() {
 fn a_dm_target_is_the_nick_with_no_marker() {
     let p = parse_path("xinutec/2026/08/14/somebody.log").expect("parses");
     assert_eq!(p.target, "somebody");
-    assert!(!p.is_channel());
+    assert!(!is_channel(&p.target));
 }
 
 #[test]
 fn a_channel_target_is_marked_by_its_own_name() {
-    assert!(
-        parse_path("xinutec/2026/08/14/#chan.log")
-            .expect("parses")
-            .is_channel()
-    );
+    let p = parse_path("xinutec/2026/08/14/#chan.log").expect("parses");
+    assert!(is_channel(&p.target));
 }
 
 /// `&` marks a server-local channel. The importer and `irc_tail` share this
@@ -65,11 +62,8 @@ fn a_local_channel_is_a_channel_too() {
     assert!(is_channel("#chan"));
     assert!(is_channel("&local"));
     assert!(!is_channel("somebody"));
-    assert!(
-        parse_path("xinutec/2026/08/14/&local.log")
-            .expect("parses")
-            .is_channel()
-    );
+    let p = parse_path("xinutec/2026/08/14/&local.log").expect("parses");
+    assert!(is_channel(&p.target));
 }
 
 /// irssi tags a second connection `net2`; `--map` files it under the first.

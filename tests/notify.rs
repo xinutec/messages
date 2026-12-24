@@ -6,6 +6,7 @@
 //! another's window.
 
 use messages::archive::Origin;
+use messages::ids::{SignalRowId, TgRowId};
 use messages::notify::{self, Cursor, NotifyKind, NotifyRule, mentions};
 
 // ---- pure units (no DB) -----------------------------------------------------
@@ -28,8 +29,8 @@ fn a_mention_is_the_nick_as_a_word() {
 fn a_cursor_round_trips_and_rejects_garbage() {
     let c = Cursor {
         irc: 1_234_567,
-        signal: 62_194,
-        telegram: 1,
+        signal: SignalRowId(62_194),
+        telegram: TgRowId(1),
         gchat: 0,
     };
     assert_eq!(Cursor::parse(&c.to_string()), Some(c));
@@ -75,7 +76,7 @@ async fn schema(pool: &MySqlPool, url: &str) {
             .await
             .unwrap();
     }
-    signal_archiver::db::Db::connect(url)
+    signal_archiver::db::Db::connect_with(url.parse().expect("a database URL"))
         .await
         .expect("the archiver's schema");
     let src = include_str!("../archiver/tools/import_gchat.py");

@@ -9,6 +9,7 @@
 //! The recipient is a conversation the archive holds: the queueing insert reads
 //! it from `conversations`, so a request cannot address anyone else.
 
+use crate::ids::{SignalRowId, SignalSendId};
 use anyhow::Result;
 use sqlx::MySqlPool;
 
@@ -19,8 +20,8 @@ pub async fn queue(
     pool: &MySqlPool,
     thread: &str,
     text: &str,
-    reply_to: Option<i64>,
-) -> Result<Option<crate::ids::SendId>> {
+    reply_to: Option<SignalRowId>,
+) -> Result<Option<SignalSendId>> {
     // Not a thread key at all: no conversation to look for.
     if !(thread.starts_with("dm:") || thread.starts_with("group:")) {
         return Ok(None);
@@ -44,7 +45,5 @@ pub async fn queue(
     if queued.rows_affected() != 1 {
         return Ok(None);
     }
-    Ok(Some(crate::ids::SendId(i64::try_from(
-        queued.last_insert_id(),
-    )?)))
+    Ok(Some(SignalSendId(i64::try_from(queued.last_insert_id())?)))
 }

@@ -770,7 +770,8 @@ async fn apply(
                 Some(channel_id) => TelegramDeleteScope::Channel(channel_peer(channel_id)),
                 None => TelegramDeleteScope::SharedSequence,
             };
-            let n = db.mark_telegram_deleted(d.messages(), scope).await?;
+            let gone: Vec<TgMsgId> = d.messages().iter().copied().map(TgMsgId).collect();
+            let n = db.mark_telegram_deleted(&gone, scope).await?;
             tracing::info!("{n} message(s) marked deleted ({scope:?})");
             Ok(())
         }

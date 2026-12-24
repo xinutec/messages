@@ -14,11 +14,13 @@ use tower_http::services::ServeFile;
 use crate::archive;
 use crate::avatars;
 use crate::error::AppError;
+use crate::ids::{SignalRowId, TgRowId};
 use crate::link_fetch;
 use crate::notify;
-use crate::outbox::{Outbox, Outcome};
+use crate::outbox::{Outcome, Queued};
 use crate::session::AuthUser;
 use crate::state::AppState;
+use crate::{signal_send, telegram_send};
 
 // ts-rs copies `///` on exported types into `generated/`, where it is the
 // frontend's only documentation; Rust-only notes go in `//`.
@@ -476,42 +478,46 @@ pub async fn send(
 ) -> Result<Json<SendResult>, AppError> {
     match archive::Origin::parse(&origin) {
         Some(archive::Origin::Irc) => send_irc(&app, &id, &req).await,
-        Some(archive::Origin::Telegram) => send_queued(&app, Outbox::Telegram, &id, &req).await,
-        Some(archive::Origin::Signal) => send_queued(&app, Outbox::Signal, &id, &req).await,
+        Some(archive::Origin::Telegram) => {
+            let reply_to = reply_to(&req)?.map(TgRowId);
+            let queued = telegram_send::queue(&app.pool, &id, &req.text, reply_to).await?;
+            answered(&app, &id, queued.map(Queued::Telegram)).await
+        }
+        Some(archive::Origin::Signal) => {
+            let reply_to = reply_to(&req)?.map(SignalRowId);
+            let queued = signal_send::queue(&app.pool, &id, &req.text, reply_to).await?;
+            answered(&app, &id, queued.map(Queued::Signal)).await
+        }
         _ => Err(AppError::NotFound),
     }
 }
 
-/// Queued for the process that holds the account, and waited for.
-async fn send_queued(
+/// The archive row a send answers.
+fn reply_to(req: &SendRequest) -> Result<Option<i64>, AppError> {
+    let row = req.reply_to.as_deref().map(str::parse::<i64>).transpose();
+    row.map_err(|_| AppError::BadRequest("reply_to is not a message id".into()))
+}
+
+/// Waited for: the process that holds the account sends it and answers.
+async fn answered(
     app: &AppState,
-    outbox: Outbox,
     id: &str,
-    req: &SendRequest,
+    queued: Option<Queued>,
 ) -> Result<Json<SendResult>, AppError> {
-    let reply_to = match req.reply_to.as_deref().map(str::parse::<i64>) {
-        None => None,
-        Some(Ok(row)) => Some(row),
-        Some(Err(_)) => return Err(AppError::BadRequest("reply_to is not a message id".into())),
-    };
-    let queued = match outbox {
-        Outbox::Telegram => crate::telegram_send::queue(&app.pool, id, &req.text, reply_to).await?,
-        Outbox::Signal => crate::signal_send::queue(&app.pool, id, &req.text, reply_to).await?,
-    };
-    let Some(row) = queued else {
+    let Some(send) = queued else {
         return Err(AppError::NotFound);
     };
-    let outcome = crate::outbox::wait(&app.pool, outbox, row).await?;
+    let outcome = crate::outbox::wait(&app.pool, send).await?;
     // Logged by conversation and row, never the message.
-    tracing::info!("{outbox:?} send {row} to {id:?}: {outcome:?}");
+    tracing::info!("{send:?} to {id:?}: {outcome:?}");
     Ok(Json(match outcome {
         Outcome::Sent { archived, note } => SendResult::sent(archived, note),
         Outcome::Refused(why) => SendResult::not_sent(why),
-        Outcome::Unanswered => SendResult::not_sent(match outbox {
-            Outbox::Telegram => {
+        Outcome::Unanswered => SendResult::not_sent(match send {
+            Queued::Telegram(_) => {
                 "Telegram has not answered yet: it may still go. Check before sending again."
             }
-            Outbox::Signal => {
+            Queued::Signal(_) => {
                 "Signal has not answered yet: it may still go. Check before sending again."
             }
         }),

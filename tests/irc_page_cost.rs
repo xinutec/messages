@@ -31,7 +31,7 @@ async fn a_page_reads_its_own_lines_and_not_the_channel() {
     let Some(url) = database::database_url() else {
         return;
     };
-    let archiver = signal_archiver::db::Db::connect(&url)
+    let archiver = signal_archiver::db::Db::connect_with(url.parse().expect("a database URL"))
         .await
         .expect("the archiver's schema");
     let conversation = archiver

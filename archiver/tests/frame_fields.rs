@@ -23,7 +23,9 @@ async fn connect() -> Option<(Db, MySqlPool)> {
         eprintln!("SIGNAL_TEST_DATABASE_URL unset — skipping");
         return None;
     };
-    let db = Db::connect(&url).await.expect("migrations apply");
+    let db = Db::connect_with(url.parse().expect("a database URL"))
+        .await
+        .expect("migrations apply");
     let pool = MySqlPoolOptions::new()
         .max_connections(2)
         .connect(&url)

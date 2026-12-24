@@ -38,8 +38,18 @@ id_type!(
 );
 
 id_type!(
-    /// A queued send, in the outbox its [`crate::outbox::Outbox`] names.
-    SendId(i64)
+    /// A Signal message row (`messages.id`).
+    SignalRowId(i64)
+);
+
+id_type!(
+    /// A queued Telegram send (`telegram_outbox.id`).
+    TgSendId(i64)
+);
+
+id_type!(
+    /// A queued Signal send (`signal_outbox.id`).
+    SignalSendId(i64)
 );
 
 id_type!(
