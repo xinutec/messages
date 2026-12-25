@@ -54,7 +54,7 @@ android/
 │   └── src/main/
 │       ├── AndroidManifest.xml                   # INTERNET; single launcher activity
 │       ├── kotlin/org/xinutec/messages/MainActivity.kt  # URL, allowed hosts, up out of a thread
-│       └── res/                                  # launcher icon (blue chat bubble), theme, strings
+│       └── res/                                  # launcher icon (blue chat bubble), strings
 ├── build.gradle.kts · settings.gradle.kts · gradle/   # project scaffolding
 └── gradlew                                       # borrows ~/Code/recall#android for the SDK
 ```
